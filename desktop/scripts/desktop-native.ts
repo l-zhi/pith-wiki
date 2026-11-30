@@ -95,7 +95,7 @@ async function main() {
     }
     if (writeSettings || verifySettings) {
       await checkSettings({ root, verify: verifySettings, contents, js, press, until });
-      finish('local quality reports are read without config changes; model configuration and separate chat/Wiki choices persist across app restarts.'); return;
+      finish('general appearance settings, model configuration and separate chat/Wiki choices persist across app restarts.'); return;
     }
     if (writeConnections || verifyConnections) {
       await checkMcpSetup({ temp, verify: verifyConnections, contents, js, press, until, has });
@@ -228,14 +228,17 @@ async function main() {
         assert.equal(await js(`(${row(id)}).querySelector('.td-detail').textContent.includes('Retained ${id} error')`), true, 'Previous error survives recovery in the actual detail');
       }
       assert.equal(await js(`(${row('uncertain')}).querySelector('.td-detail').textContent.includes('不会自动重新生成')`), true);
-      assert.equal(await js(`(${row('uncertain')}).querySelector('.td-row-action').textContent`), '核对后重试');
+      assert.equal(await js(`(${row('uncertain')}).querySelector('.td-row-action').textContent`), '核对结果');
       await js(`window.__priorConfirm=window.confirm; window.confirm=message=>{window.__reviewPrompt=message;return false}; true`);
       try {
         await js(`(${row('uncertain')}).querySelector('.td-row-action').click()`);
+        assert.equal(await js(`typeof window.__reviewPrompt`), 'undefined', 'Review action only opens existing details');
+        await js(`Array.from((${row('uncertain')}).querySelectorAll('.td-detail-actions button')).find(e=>e.textContent==='重新执行').click()`);
         assert.equal(await js(`window.__reviewPrompt.includes('请先核对已有资料与运行日志')`), true);
         await status('uncertain', '待核对');
       } finally { await js(`window.confirm=window.__priorConfirm; delete window.__priorConfirm; delete window.__reviewPrompt`); }
-      assert.deepEqual(await js("Array.from(document.querySelectorAll('.td-overview strong')).map(e=>Number(e.textContent))"), [6, 0, 1, 4]);
+      assert.equal(await has('.td-storage-heading', '6 项'), true);
+      assert.deepEqual(await js("Array.from(document.querySelectorAll('.td-storage-legend button span')).map(e=>Number(e.textContent))"), [0, 1, 4, 1]);
       await js(`(${row('retry')}).querySelector('.td-row-action').click()`);
       await until(() => has('.ar-body', 'Main-only body'), 'Retry opens the preserved old Wiki');
       finish(verifyTasks ? 'task controls, recovered results and unresolved diagnostics survive a full restart.' : 'task controls and recovery review use the live worker, preserving Wiki and previous diagnostics.');
@@ -251,7 +254,7 @@ async function main() {
       await editTask('Desktop edited task');
       assert.equal(await js("document.querySelector('.schedule-dialog textarea').value"), 'Edited preserved input');
       assert.equal(await js("document.querySelector('.schedule-dialog input[type=datetime-local]').value"), '2099-02-03T10:20');
-      assert.deepEqual(await js("Array.from(document.querySelectorAll('.schedule-dialog [role=switch]')).map(e=>e.getAttribute('aria-checked'))"), ['false', 'true', 'false']);
+      assert.deepEqual(await js("Array.from(document.querySelectorAll('.schedule-dialog [role=switch]')).map(e=>e.getAttribute('aria-checked'))"), ['false']);
       await press('Escape', 27);
       await until(() => js("!document.querySelector('.schedule-dialog')"), 'Close verified task');
     };
@@ -267,8 +270,7 @@ async function main() {
     const openSourceFolder = async () => {
       await until(() => has('aside', 'work'), 'Work collection');
       await js("Array.from(document.querySelectorAll('aside button')).find(e=>e.textContent.startsWith('work')).click()");
-      await until(() => has('.lb-items', 'sources'), 'Source root');
-      await js("document.querySelector('.lb-folder').focus()"); await press('Enter', 13);
+      // A single watched root is omitted from collection browsing.
       await until(() => has('.lb-items', 'Direct source'), 'Direct source alongside folder');
       assert.equal(await has('.lb-items', 'Projects'), true);
       await js("document.querySelector('.lb-folder').focus()"); await press('Enter', 13);
@@ -329,12 +331,14 @@ async function main() {
     assert.equal(await js("!!document.querySelector('#onboarding-title')"), false);
     await js("document.querySelector('.lb-items button').click()");
     await until(() => has('.ar-body', 'Main-only body'), 'Read local Wiki');
-    await js("document.querySelector('.ar-source-link').focus()");
+    assert.equal(await js("document.querySelector('.ar-source-link').title"), '用系统默认应用打开原文');
+    await js("document.querySelector('.ar-more summary').focus()"); await press('Enter', 13);
+    await js("Array.from(document.querySelectorAll('.ar-actions button')).find(e=>e.textContent==='预览原文').focus()");
     await press('Enter', 13);
     await until(() => js("!!document.querySelector('dialog[open] #source-preview-title')"), 'Keyboard source open');
     await press('Escape', 27);
     await until(() => js("!document.querySelector('dialog[open]')"), 'Keyboard source close');
-    assert.equal(await js("document.activeElement === document.querySelector('.ar-source-link')"), true, 'Source restores opener focus');
+    assert.equal(await js("document.activeElement === document.querySelector('.ar-more summary')"), true, 'Source preview restores visible actions trigger');
     for (const action of ['编辑文章', '历史版本', '导出 Markdown']) {
       await js("document.querySelector('.ar-more summary').focus()"); await press('Enter', 13);
       await until(() => js("document.querySelector('.ar-more').open"), 'Reader actions open');
@@ -412,21 +416,25 @@ async function main() {
       assert.equal(await has('.global-library-search', 'private backend detail'), false);
       await js("document.querySelector('.lb-search-retry').focus()"); await press('Enter', 13);
       await until(() => has('[aria-label=搜索结果]', 'Main library'), 'Search retry uses real engine');
-      await js("document.querySelector('.lb-filters summary').click()");
       const searchField = (selector: string, value: string, select = false) => js(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});Object.getOwnPropertyDescriptor(${select ? 'HTMLSelectElement' : 'HTMLInputElement'}.prototype,'value').set.call(e,${JSON.stringify(value)});e.dispatchEvent(new Event('${select ? 'change' : 'input'}',{bubbles:true}));})()`);
-      await searchField('.lb-filter-fields input', 'not-a-fixture-tag');
-      await until(() => has('[aria-label=搜索结果]', '没有找到匹配资料'), 'Tag filter empty state');
-      await searchField('.lb-filter-fields input', '');
-      await until(() => has('[aria-label=搜索结果]', 'Main library'), 'Cleared tag restores results');
-      await searchField('.lb-filter-fields select', 'url', true);
-      await until(() => has('[aria-label=搜索结果]', '没有找到匹配资料'), 'Source filter empty state');
-      await searchField('.lb-filter-fields select', '', true);
-      await until(() => has('[aria-label=搜索结果]', 'Main library'), 'Cleared source restores results');
+      assert.equal(await has('.lb-search-scope', '路径'), true);
+      assert.equal(await js("!!document.querySelector('.lb-filters')"), false, 'Search keeps only path and tags controls');
+      await js("document.querySelector('.global-library-search .lb-tag-more').focus()"); await press('Enter', 13);
+      await until(() => js("!!document.querySelector('.lb-tag-popover')"), 'All tags picker opens');
+      await searchField('.lb-tag-search input', 'not-a-fixture-tag');
+      await until(() => has('.lb-tag-no-match', '没有找到这个标签'), 'Unknown tag has an explicit empty state');
+      await searchField('.lb-tag-search input', '');
+      await js("document.querySelector('.lb-tag-untagged button').click()");
+      await until(() => has('[aria-label=搜索结果]', 'Main library'), 'Untagged filter returns matching document');
+      assert.equal(await js("document.querySelector('.global-library-search .lb-tag-more').getAttribute('aria-label')"), '全部标签，已筛选无标签资料');
+      await js("document.querySelector('.global-library-search .lb-tag-clear').click()");
+      await until(() => has('[aria-label=搜索结果]', 'Main library'), 'Cleared tag filter restores results');
+      await press('Escape', 27);
+      assert.equal(await js("!!document.querySelector('dialog[open]')&&!document.querySelector('.lb-tag-popover')"), true, 'Escape closes tags without closing search');
       await searchField('.lb-search-scope select', 'graph-samples', true);
       await until(() => has('[aria-label=搜索结果]', '没有找到匹配资料'), 'Collection filter applies');
       await searchField('.lb-search-scope select', '', true);
       await until(() => has('[aria-label=搜索结果]', 'Main library'), 'All collections restored');
-      await js("document.querySelector('.lb-filters summary').click()");
       responseProbe = { kind: 'library.search', mode: 'hold', query: 'Main-only ' };
       await searchInput('Main-only ');
       await until(async () => heldResponses.length === 1, 'Older search response held');
@@ -575,12 +583,13 @@ async function main() {
     }
     await js("Array.from(document.querySelectorAll('aside button')).find(e=>/^(仪表盘|Dashboard)/.test(e.textContent)).click()");
     await until(() => js("document.querySelectorAll('.td-task-row').length===8"), 'Actual queue rows');
-    assert.deepEqual(await js("Array.from(document.querySelectorAll('.td-overview strong')).map(e=>Number(e.textContent))"), [8, 1, 3, 1]);
+    assert.equal(await has('.td-storage-heading', '8 项'), true);
+    assert.deepEqual(await js("Array.from(document.querySelectorAll('.td-storage-legend button span')).map(e=>Number(e.textContent))"), [1, 1, 1, 1, 1, 1, 1, 1]);
     const sidebarTasks = () => js("Array.from(document.querySelectorAll('aside button')).find(e=>/^(仪表盘|Dashboard)/.test(e.textContent))?.title");
     assert.equal(await sidebarTasks(), 'Unfinished tasks: 6', 'Includes pending, running, approval, paused, failed and uncertain; excludes completed and cancelled');
-    assert.equal(await js("document.querySelectorAll('.td-list-labels > span').length"), 6);
+    assert.equal(await js("document.querySelectorAll('.td-list-labels > span').length"), 7);
     assert.equal(await js("Array.from(document.querySelectorAll('.td-task-row')).every(e=>{const h=e.getBoundingClientRect().height;return h>=44&&h<=45})"), true, 'Compact task rows');
-    assert.equal(await js("document.querySelector('.td-overview').getBoundingClientRect().height<=38"), true, 'Compact overview');
+    assert.equal(await js("document.querySelector('.td-storage-track').getBoundingClientRect().height"), 18, 'Compact task distribution bar');
     assert.equal(await js("document.documentElement.scrollWidth<=innerWidth"), true, 'Table overflow stays within dashboard');
     assert.equal(await js("(()=>{const e=document.querySelector('.td-table-scroll');return e.scrollWidth>e.clientWidth})()"), true);
     await js("document.querySelector('.td-table-scroll').focus()");
@@ -592,18 +601,21 @@ async function main() {
     assert.equal(await has('.td-detail', 'Step pending'), true);
     await press('Enter', 13);
     await until(() => js("!document.querySelector('.td-detail')"), 'Task collapse');
-    await js("document.querySelectorAll('.td-overview button')[2].click()");
-    await until(() => js("document.querySelectorAll('.td-task-row').length===3"), 'Attention filter');
+    await js("Array.from(document.querySelectorAll('.td-storage-legend button')).find(e=>e.textContent.startsWith('处理失败')).click()");
+    await until(() => js("document.querySelectorAll('.td-task-row').length===1"), 'Failed task filter');
+    assert.equal(await has('.td-list', 'Task dead'), true);
     assert.equal(await has('.td-list', 'Task cancelled'), false);
-    await js("(()=>{const e=document.querySelector('.td-list-toolbar select');e.value='reference';e.dispatchEvent(new Event('change',{bubbles:true}))})()");
-    await until(() => js("document.querySelectorAll('.td-task-row').length===4"), 'Source filter resets state filter');
-    assert.deepEqual(await js("Array.from(document.querySelectorAll('.td-overview strong')).map(e=>Number(e.textContent))"), [4, 0, 1, 1]);
+    await js("Array.from(document.querySelectorAll('.td-source-cards button')).find(e=>e.textContent.startsWith('reference')).click()");
+    await until(() => has('.td-empty', '没有符合条件的任务'), 'Source and status filters combine');
+    await js("Array.from(document.querySelectorAll('.td-storage-legend button')).find(e=>e.textContent==='全部状态').click()");
+    await until(() => js("document.querySelectorAll('.td-task-row').length===4"), 'Source filter keeps reference tasks');
+    assert.equal(await has('.td-storage-heading', '8 项'), true, 'Distribution remains global while the list is filtered');
     assert.equal(await sidebarTasks(), 'Unfinished tasks: 6', 'Sidebar remains global while dashboard filters one source');
-    await js("document.querySelectorAll('.td-overview button')[1].click()");
-    await until(() => has('.td-empty', '暂无此类任务'), 'Empty task filter');
+    await js("Array.from(document.querySelectorAll('.td-storage-legend button')).find(e=>e.textContent.startsWith('处理中')).click()");
+    await until(() => has('.td-empty', '没有符合条件的任务'), 'Empty task filter');
     await js("document.querySelector('.td-empty button').click()");
     await until(() => js("document.querySelectorAll('.td-task-row').length===8"), 'Reset all task filters');
-    assert.equal(await js("Array.from(document.querySelectorAll('.td-row-action')).filter(e=>['重试','继续','核对后重试'].includes(e.textContent)).every(e=>e.disabled)"), true, 'Read-only queue controls disabled');
+    assert.equal(await js("Array.from(document.querySelectorAll('.td-row-action')).filter(e=>['重试','继续','核对结果'].includes(e.textContent)).every(e=>e.disabled)"), true, 'Read-only queue controls disabled');
     // Fail delivery of one real digest, retaining the previously loaded queue.
     // The sidebar must not present its stale count as a current result.
     const queueSend = contents.send;
@@ -641,7 +653,10 @@ async function main() {
     assert.equal(await monthLabel(), originalMonth);
     await js("document.querySelector('.pith-schedule [aria-current=date]').focus()");
     await press('Enter', 13);
-    await until(() => js("!!document.querySelector('.schedule-dialog[open]')"), 'Calendar keyboard opens task form');
+    await until(() => js("document.querySelector('.pith-schedule [aria-current=date]').getAttribute('aria-pressed')==='true'"), 'Calendar keyboard selects today');
+    assert.equal(await js("!!document.querySelector('.schedule-dialog')"), false, 'Selecting a day opens its agenda');
+    await js("document.querySelector('.sc-agenda > button').focus()"); await press('Enter', 13);
+    await until(() => js("!!document.querySelector('.schedule-dialog[open]')"), 'Agenda keyboard action opens task form');
     assert.equal(await js("document.activeElement===document.querySelector('.schedule-dialog textarea')"), true);
     assert.equal(await js("(()=>{const d=new Date(),p=n=>String(n).padStart(2,'0');return document.querySelector('.schedule-dialog input[type=datetime-local]').value===`${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())}T09:00`})()"), true);
     await js("Array.from(document.querySelectorAll('.schedule-dialog button')).at(-2).focus()");
@@ -651,7 +666,7 @@ async function main() {
     assert.equal(await js("!!document.activeElement.closest('.schedule-dialog')"), true, 'Underlying navigation is inert');
     await press('Escape', 27);
     await until(() => js("!document.querySelector('.schedule-dialog')"), 'Cancel task form');
-    assert.equal(await js("document.activeElement===document.querySelector('.pith-schedule [aria-current=date]')"), true);
+    assert.equal(await js("document.activeElement===document.querySelector('.sc-agenda > button')"), true);
     await js("Array.from(document.querySelectorAll('.pith-schedule button')).find(e=>e.textContent.startsWith('Run history')).click()");
     await until(() => has('.pith-schedule', 'Retained run failure'), 'Saved run history');
     await js("Array.from(document.querySelectorAll('.pith-schedule button')).find(e=>e.textContent==='Run now').click()");
@@ -670,8 +685,8 @@ async function main() {
     await press('Escape', 27);
     await until(() => js("!document.querySelector('.schedule-dialog')"), 'Failed draft closes explicitly');
     for (let i = 0; i < 5; i++) await js("document.querySelector('[aria-label=\"Next month\"]').click()");
-    await until(() => js("document.querySelectorAll('.pith-schedule button[title*=\"Frequent task\"]').length===42"), 'Minute task covers all days five months ahead');
-    assert.equal(await js("Array.from(document.querySelectorAll('.pith-schedule button[title*=\"Frequent task\"]')).every(e=>e.title.includes('First upcoming run today:'))"), true);
+    await until(() => js("document.querySelectorAll('.sc-day[title*=\"Frequent task\"]').length===document.querySelectorAll('.sc-day').length"), 'Minute task covers each rendered day five months ahead');
+    assert.equal(await js("Array.from(document.querySelectorAll('.sc-day')).every(e=>e.title.includes('Upcoming'))"), true);
     if (writeSchedules) {
       const fill = async (selector: string, value: string) => js(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});Object.getOwnPropertyDescriptor(e.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype,'value').set.call(e,${JSON.stringify(value)});e.dispatchEvent(new Event('input',{bubbles:true}));})()`);
       const save = async () => {
@@ -692,8 +707,8 @@ async function main() {
       await fill('.schedule-dialog textarea', 'Original desktop input');
       await fill('.schedule-dialog input[aria-label="Title (optional)"]', 'Desktop saved task');
       await fill('.schedule-dialog input[type=datetime-local]', '2099-01-02T09:15');
-      // Keep the synthetic rule disabled and require approval. No model work is launched.
-      for (let index = 0; index < 3; index++) await js(`document.querySelectorAll('.schedule-dialog [role=switch]')[${index}].click()`);
+      // Keep the future synthetic rule disabled. Hidden defaults remain intact.
+      await js("document.querySelector('.schedule-dialog [role=switch]').click()");
       await save();
       await until(() => has('.pith-schedule', 'Desktop saved task'), 'Created task appears');
       const schedulePath = path.join(process.env.PITH_WIKI_HOME!, 'schedule/state.json');

@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import os from 'node:os';
 import { ipcMain, type WebContents } from 'electron';
 import type { BridgeMessage } from '../src/shared/protocol.js';
 
@@ -57,19 +56,27 @@ export async function checkSettings(probe: { root: string; verify: boolean; cont
     await until(() => js(`document.querySelector('.settings-categories [data-section="${id}"]').getAttribute('aria-current')==='page'`), `Settings category ${id}`);
     assert.equal(await js("document.querySelectorAll('.settings-panel:not([hidden])').length"), 1);
   };
+  const simplifiedGeneral = async () => {
+    await category('general');
+    assert.equal(await js("!!document.querySelector('.settings-categories [data-section=appearance]')"), false);
+    assert.equal(await js("Array.from(document.querySelectorAll('.settings-shell button')).some(e=>['Neutral','pith red'].includes(e.textContent))"), false);
+    assert.equal(await js("!!document.querySelector('.evaluation-report')"), false);
+    assert.equal(await js("!!document.querySelector('[role=switch][aria-label=\"Task completion alerts\"], [role=switch][aria-label=\"Notification sound\"]')"), false);
+    assert.deepEqual(await js("Array.from(document.querySelectorAll('.settings-panel:not([hidden]) details button')).map(e=>e.textContent)"),
+      ['Inspect data', 'Create backup', 'Restore backup']);
+  };
   await until(() => js(`!!(${select('Chat provider')})`), 'Model settings');
   if (verify) {
     assert.equal(await js("document.querySelector('.sidebar-settings').textContent.includes('本地昵称 · Review')"), true);
     assert.equal(await js("document.querySelector('.local-avatar').textContent"), '📚');
-    assert.equal(await js("document.documentElement.dataset.accent"), 'neutral');
     assert.equal(await js("document.documentElement.dataset.theme"), 'light');
+    assert.equal(await js("getComputedStyle(document.documentElement).getPropertyValue('--accent').trim()"), '#e11d2a');
     assert.equal(await js("document.querySelector('.local-profile-display').textContent"), '本地昵称 · Review');
-    assert.equal(await js("document.querySelector('.evaluation-report').textContent.includes('No report loaded')"), true);
     assert.equal(await value('Chat provider'), 'native-b'); assert.equal(await value('Hydration provider'), 'native-a');
     assert.equal(await js("document.querySelectorAll('.provider-diagnostics').length"), 2);
     assert.equal(await js("Array.from(document.querySelectorAll('input[type=password]')).every(e=>e.value==='')"), true);
-    assert.equal(await js("document.querySelector('[role=switch][aria-label=\"Task completion alerts\"]').getAttribute('aria-checked')"), 'true');
-    assert.equal(await js("document.querySelector('[role=switch][aria-label=\"Notification sound\"]').getAttribute('aria-checked')"), 'true');
+    await simplifiedGeneral();
+    assert.deepEqual(saved().notifications, { enabled: false, sound: false });
     return;
   }
   const beforePreferences = fs.readFileSync(config);
@@ -94,19 +101,15 @@ export async function checkSettings(probe: { root: string; verify: boolean; cont
   await js(`document.querySelector('[aria-label="Change avatar"]').focus()`); await press('Enter', 13);
   await js(`document.querySelector('[aria-label="Choose avatar 📚"]').focus()`); await press('Enter', 13);
   assert.equal(await js("document.querySelector('.local-avatar').textContent"), '📚');
-  await category('appearance');
-  await button('Neutral'); await button('Dark');
-  await until(() => js("document.documentElement.dataset.accent==='neutral'&&document.documentElement.dataset.theme==='dark'"), 'Dark neutral colors');
-  assert.equal(await js("getComputedStyle(document.documentElement).getPropertyValue('--accent').trim()"), '#fafafa');
-  assert.equal(await js("getComputedStyle(document.documentElement).getPropertyValue('--text-on-accent').trim()"), '#171717');
+  await simplifiedGeneral();
+  await button('Dark');
+  await until(() => js("document.documentElement.dataset.theme==='dark'"), 'Dark brand colors');
+  assert.equal(await js("getComputedStyle(document.documentElement).getPropertyValue('--accent').trim()"), '#ff5247');
+  assert.equal(await js("getComputedStyle(document.documentElement).getPropertyValue('--text-on-accent').trim()"), '#18181b');
   await button('Light');
-  await until(() => js("document.documentElement.dataset.theme==='light'"), 'Light neutral colors');
-  assert.equal(await js("getComputedStyle(document.documentElement).getPropertyValue('--accent').trim()"), '#171717');
-  assert.equal(await js("getComputedStyle(document.documentElement).getPropertyValue('--text-on-accent').trim()"), '#fafafa');
-  await button('pith red');
-  await until(() => js("document.documentElement.dataset.accent==='pith'"), 'Brand color restored');
+  await until(() => js("document.documentElement.dataset.theme==='light'"), 'Light brand colors');
   assert.equal(await js("getComputedStyle(document.documentElement).getPropertyValue('--accent').trim()"), '#e11d2a');
-  await button('Neutral');
+  assert.equal(await js("getComputedStyle(document.documentElement).getPropertyValue('--text-on-accent').trim()"), '#ffffff');
   assert(fs.readFileSync(config).equals(beforePreferences), 'Display preferences do not rebuild or change Engine configuration');
 
   await js(`document.querySelector('[aria-label="Close settings"]').focus()`); await press('Enter', 13);
@@ -114,35 +117,7 @@ export async function checkSettings(probe: { root: string; verify: boolean; cont
   await until(() => js("document.activeElement===document.querySelector('.sidebar-settings')"), 'Settings close restores opener focus');
   await js("document.querySelector('.sidebar-settings').click()");
   await until(() => js("!!document.querySelector('.settings-categories')"), 'Reopen settings');
-  await category('general');
-  // Chromium opens the actual local JSON through the production File API.
-  const reportTemp = fs.mkdtempSync(path.join(os.tmpdir(), 'pith-report-ui-'));
-  const beforeReport = fs.readFileSync(config);
-  try {
-    await js("document.querySelector('.evaluation-report').parentElement.open=true");
-    const upload = async (file: string) => {
-      const target = await probe.contents.debugger.sendCommand('Runtime.evaluate', { expression: "document.querySelector('.evaluation-report input[type=file]')" });
-      await probe.contents.debugger.sendCommand('DOM.setFileInputFiles', { objectId: target.result.objectId, files: [file] });
-    };
-    await upload(path.join(probe.root, 'evals/baselines/contracts-v1-macos-arm64.json'));
-    await until(() => js("document.querySelector('.evaluation-report').textContent.includes('80 / 80 checks passed')"), 'Actual contract report read');
-    assert.equal(await js("document.querySelector('.evaluation-report').textContent.includes('no model evaluation')"), true);
-    await upload(path.join(probe.root, 'evals/baselines/model-qa-v1-offline-macos-arm64.json'));
-    await until(() => js("document.querySelector('.evaluation-report').textContent.includes('Offline retrieval')"), 'Actual offline report read');
-    assert.equal(await js("document.querySelector('.evaluation-report').textContent.includes('0 / 75 checks passed')"), true);
-    const invalid = path.join(reportTemp, 'invalid.json'); fs.writeFileSync(invalid, '{"status":"passed"}');
-    await upload(invalid);
-    await until(() => js("!!document.querySelector('.evaluation-report [role=alert]')"), 'Malformed report rejected');
-    assert.equal(await js("document.querySelector('.evaluation-report').textContent.includes('0 / 75')"), false);
-    const oversized = path.join(reportTemp, 'oversized.json'); fs.writeFileSync(oversized, ' '.repeat(4 * 1024 * 1024 + 1));
-    await upload(oversized);
-    await until(() => js("!!document.querySelector('.evaluation-report [role=alert]') && !document.querySelector('.evaluation-report button').disabled"), 'Oversized report rejected');
-    await upload(path.join(probe.root, 'evals/baselines/contracts-v1-macos-arm64.json'));
-    await until(() => js("document.querySelector('.evaluation-report').textContent.includes('80 / 80 checks passed')"), 'Report read recovers after error');
-    assert.equal(await js("!!document.querySelector('.evaluation-report [role=alert]')"), false);
-    assert(fs.readFileSync(config).equals(beforeReport), 'Report selection must not change configuration');
-    await js("document.querySelector('.evaluation-report').parentElement.open=false");
-  } finally { fs.rmSync(reportTemp, { recursive: true, force: true }); }
+  await simplifiedGeneral();
   const add = async (name: string) => {
     await button('Add provider');
     const card = "Array.from(document.querySelectorAll('.provider-diagnostics')).at(-1).parentElement";
@@ -157,7 +132,7 @@ export async function checkSettings(probe: { root: string; verify: boolean; cont
   await add('native-a');
   assert.equal(await js(`(${select('Chat provider')}).disabled`), false, 'A new provider can be chosen before its first save');
   await choose('Chat provider', 'native-a');
-  await category('appearance'); await category('models');
+  await category('general'); await category('models');
   assert.equal(await value('Chat provider'), 'native-a', 'Category navigation preserves unsaved model choice');
   assert(fs.readFileSync(config).equals(unchanged), 'Draft choice is not an immediate model switch');
   await button('Save');
@@ -194,10 +169,7 @@ export async function checkSettings(probe: { root: string; verify: boolean; cont
     await until(async () => await value('Chat provider') === 'native-a', 'Settings reopened while old startup waits');
     await category('models');
     await add('native-b'); await choose('Chat provider', 'native-b'); await choose('Hydration provider', 'native-a');
-    await category('general');
-    assert.equal(await js("document.querySelector('[role=switch][aria-label=\"Notification sound\"]').disabled"), true);
-    await js("document.querySelector('[role=switch][aria-label=\"Task completion alerts\"]').click()");
-    await js("document.querySelector('[role=switch][aria-label=\"Notification sound\"]').click()");
+    await simplifiedGeneral();
     assert.equal(saved().activeProvider, 'native-a');
     await button('Save');
     await until(() => js("Array.from(document.querySelectorAll('button')).some(e=>e.textContent==='Saved')"), 'Two providers saved');
@@ -209,7 +181,7 @@ export async function checkSettings(probe: { root: string; verify: boolean; cont
     await until(() => js('window.__oldBootDelivered === true'), 'Old bootstrap reply delivered');
     assert.equal(await js("document.querySelector('.sidebar-settings').textContent.includes('native-b-model')"), true, 'Old response cannot restore the previous model');
     assert.equal(await js("document.querySelector('.sidebar-settings').textContent.includes('Local library')"), false);
-    assert.deepEqual(saved().notifications, { enabled: true, sound: true });
+    assert.deepEqual(saved().notifications, { enabled: false, sound: false });
     const final = fs.readFileSync(config);
     await category('models');
     await choose('Chat provider', 'native-a');

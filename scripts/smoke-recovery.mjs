@@ -242,7 +242,7 @@ try {
           if (writeSettings) {
             const { providers, activeProvider, hydrationProvider, additionalReadPaths, ...retained } = JSON.parse(fs.readFileSync(path.join(activeHome, 'config.json'), 'utf8'));
             const { providers: _oldProviders, ...original } = JSON.parse(beforeConfig);
-            assert.deepEqual(retained, { ...original, configVersion: 1, notifications: { enabled: true, sound: true }, watchDirs: original.watchDirs.map(w => ({
+            assert.deepEqual(retained, { ...original, configVersion: 1, notifications: { enabled: false, sound: false }, watchDirs: original.watchDirs.map(w => ({
               ...w, collectionFromSubdir: false, initialScan: false, recursive: true, processing: 'wiki', subdirAlias: {}, ignore: [],
             })) });
             assert.deepEqual(additionalReadPaths, [path.join(activeHome, 'sources')]);
@@ -314,7 +314,7 @@ try {
           assert.equal(Object.keys(saved).length, 3);
           for (const [id, task] of Object.entries(oldSchedules)) assert.deepEqual(saved[id], task, `Old rule changed: ${id}`);
           const added = Object.values(saved).find(task => task.title === 'Desktop edited task');
-          assert(added && added.input === 'Edited preserved input' && !added.enabled && !added.catchUp && added.requireApproval);
+          assert(added && added.input === 'Edited preserved input' && !added.enabled && added.catchUp && !added.requireApproval);
         }
       }
       assert.equal(modelRequests, 0, 'Local browsing must not call a model');

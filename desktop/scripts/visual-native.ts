@@ -22,7 +22,7 @@ export async function checkVisualLayout(probe: { directory: string; window: Brow
     const result = await js(`(()=>{const e=document.querySelector(${JSON.stringify(selector)}),r=e.getBoundingClientRect();
       return {viewport:[innerWidth,innerHeight],body:[document.body.clientWidth,document.body.scrollWidth],
         region:{x:r.x,y:r.y,width:r.width,height:r.height},theme:document.documentElement.dataset.theme,
-        overviewHeight:document.querySelector('.td-overview')?.getBoundingClientRect().height,
+        overviewHeight:document.querySelector('.td-storage')?.getBoundingClientRect().height,
         rowHeight:document.querySelector('.td-task-row')?.getBoundingClientRect().height,
         pdfSurface:(()=>{const c=document.querySelector('.ar-output-pdf-page canvas');return c?{
           width:c.width,height:c.height,displayWidth:c.getBoundingClientRect().width,displayHeight:c.getBoundingClientRect().height,density:devicePixelRatio}:null})(),
@@ -55,8 +55,6 @@ export async function checkVisualLayout(probe: { directory: string; window: Brow
       await until(() => js("document.querySelectorAll('.td-task').length===8"), 'Real queue rows');
       await capture(`${prefix}-dashboard`, '.td-dashboard');
       await js("Array.from(document.querySelectorAll('aside button')).find(e=>e.textContent.startsWith('work')).click()");
-      await until(() => js("!!document.querySelector('.lb-folder')"), 'Source root');
-      await js("document.querySelector('.lb-folder').click()");
       await until(() => js("!!document.querySelector('.lb-items')?.textContent.includes('Direct source')"), 'Mixed folder and file');
       await js("document.querySelector('.lb-folder').click()");
       await until(() => js("!!document.querySelector('.lb-items')?.textContent.includes('Main library')"), 'Nested file');
@@ -65,7 +63,7 @@ export async function checkVisualLayout(probe: { directory: string; window: Brow
       await capture(`${prefix}-reader`, '.ar-reader');
       await js("Array.from(document.querySelectorAll('aside button')).at(-1).click()");
       await until(() => js("!!document.querySelector('select[aria-label=\"Chat provider\"]')"), 'Settings loaded');
-      for (const section of ['profile', 'models', 'appearance', 'general', 'watch', 'updates']) {
+      for (const section of ['profile', 'models', 'general', 'watch', 'updates']) {
         await js(`document.querySelector('.settings-categories [data-section="${section}"]').click()`);
         await until(() => js(`document.querySelector('.settings-categories [data-section="${section}"]').getAttribute('aria-current')==='page'`), `Settings ${section}`);
         await capture(`${prefix}-settings-${section}`, 'main');
@@ -79,7 +77,8 @@ export async function checkVisualLayout(probe: { directory: string; window: Brow
       await js("Array.from(document.querySelectorAll('.schedule-dialog button')).find(e=>e.textContent==='Weekly').click()");
       await until(() => js("Array.from(document.querySelectorAll('.schedule-dialog button[aria-pressed]')).filter(e=>/^(Sun|Mon|Tue|Wed|Thu|Fri|Sat)$/.test(e.textContent)).length===7"), 'Weekday choices');
       const weeklyTree = await window.webContents.debugger.sendCommand('Accessibility.getFullAXTree');
-      for (const name of ['Time', 'Execution time zone']) assert(weeklyTree.nodes.some((node: any) => !node.ignored && node.name?.value === name), `${prefix}: accessible ${name} field`);
+      assert(weeklyTree.nodes.some((node: any) => !node.ignored && node.name?.value === 'Time'), `${prefix}: accessible weekly time field`);
+      assert(await js(`document.querySelector('.schedule-dialog').textContent.includes(Intl.DateTimeFormat().resolvedOptions().timeZone)`), `${prefix}: effective time zone remains visible`);
       await js("Array.from(document.querySelectorAll('.schedule-dialog button')).find(e=>e.textContent==='Monthly').click()");
       await until(() => js("!!document.querySelector('.schedule-dialog select')"), 'Monthly day choice');
       const monthlyTree = await window.webContents.debugger.sendCommand('Accessibility.getFullAXTree');
@@ -98,9 +97,9 @@ export async function checkVisualLayout(probe: { directory: string; window: Brow
       await press('Escape', 27);
       await until(() => js("!document.querySelector('dialog[open]')"), 'Schedule setup closed');
       await js("Array.from(document.querySelectorAll('aside button')).find(e=>/^(技能|Skills)/.test(e.textContent)).click()");
-      await until(() => js("!!document.querySelector('.ig-page-heading button:not(:disabled)')"), 'Connections loaded');
+      await until(() => js("!!document.querySelector('.ig-add-mcp:not(:disabled)')"), 'Connections loaded');
       await capture(`${prefix}-connections`, '.ig-hub');
-      await js("document.querySelector('.ig-page-heading button').click()");
+      await js("document.querySelector('.ig-add-mcp').click()");
       await capture(`${prefix}-mcp-setup`, 'dialog[open]');
       await press('Escape', 27);
       await until(() => js("!document.querySelector('dialog[open]')"), 'MCP setup closed');

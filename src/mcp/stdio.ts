@@ -3,6 +3,12 @@ import { getDefaultEnvironment, type StdioServerParameters } from '@modelcontext
 import { deserializeMessage, serializeMessage } from '@modelcontextprotocol/sdk/shared/stdio.js';
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 
+function errnoCode(error: unknown): string {
+  const code = (error as NodeJS.ErrnoException | null)?.code;
+  // Keep diagnostics useful without forwarding arbitrary exception messages.
+  return typeof code === 'string' && /^E[A-Z0-9]{1,31}$/.test(code) ? code : 'UNKNOWN';
+}
+
 /** SDK-compatible framing with a bound before JSON decoding. Own the pipes via
  * the public Transport contract instead of accessing SDK-private process fields.
  * The caller resolves the executable and owns authorization/lifetime policy.
@@ -13,6 +19,7 @@ export function boundedStdioTransport(server: StdioServerParameters, maxBytes: n
   const grouped = process.platform !== 'win32';
   let buffer = Buffer.alloc(0), length = 0;
   let closePromise: Promise<void> | undefined;
+  let groupProbeDenied = false;
   const finish = () => {
     if (ended) return;
     ended = true; stopping = true; buffer = Buffer.alloc(0); length = 0;
@@ -52,18 +59,27 @@ export function boundedStdioTransport(server: StdioServerParameters, maxBytes: n
     }
   };
   const groupAlive = () => {
+    groupProbeDenied = false;
     if (!child?.pid) return false;
     if (!grouped) return !ended;
     try { process.kill(-child.pid, 0); return true; }
     catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ESRCH') return false;
-      throw new Error('MCP stdio group status unavailable');
+      const code = errnoCode(error);
+      if (code === 'ESRCH') return false;
+      // Darwin can report EPERM while a group contains only exiting/zombie
+      // members. This is not proof of exit: keep polling within the existing
+      // deadline, and still fail if probing or actual termination stays denied.
+      if (code === 'EPERM') { groupProbeDenied = true; return true; }
+      throw new Error(`MCP stdio group status unavailable (${code})`);
     }
   };
   const kill = (signal: NodeJS.Signals) => {
     if (!child?.pid) return;
     try { if (grouped) process.kill(-child.pid, signal); else child.kill(signal); }
-    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw new Error('MCP stdio termination failed'); }
+    catch (error) {
+      const code = errnoCode(error);
+      if (code !== 'ESRCH') throw new Error(`MCP stdio termination failed (${code})`);
+    }
   };
   const waitForStop = async (ms: number) => {
     const deadline = performance.now() + ms;
@@ -102,7 +118,8 @@ export function boundedStdioTransport(server: StdioServerParameters, maxBytes: n
         await waitForStop(2000);
         if (!ended || groupAlive()) { kill('SIGTERM'); await waitForStop(2000); }
         if (!ended || groupAlive()) { kill('SIGKILL'); await waitForStop(2000); }
-        if (!ended || groupAlive()) throw new Error('MCP stdio processes did not exit');
+        if (!ended || groupAlive()) throw new Error(groupProbeDenied
+          ? 'MCP stdio group status unavailable (EPERM)' : 'MCP stdio processes did not exit');
       })();
     },
   };

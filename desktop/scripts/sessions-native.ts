@@ -75,7 +75,11 @@ export async function checkSessions({ verify, js, press, until }: {
     assert.equal(await js("document.body.textContent.includes('Old question')"), true);
   } finally { fs.chmodSync(directory, 0o700); }
   await js("document.querySelector('.session-list-error button').focus()"); await press('Enter', 13);
-  await until(() => js("!document.querySelector('.session-list-error')"), 'Retry reads real session directory');
+  // Retrying clears the old error before the filesystem read finishes. Wait for
+  // the completed read and its keyboard-focus handoff, not just error dismissal.
+  await until(() => js(`!document.querySelector('.session-list-error')
+    && document.querySelector('.session-list')?.getAttribute('aria-busy')==='false'
+    && document.activeElement===${row('old')}?.querySelector('button')`), 'Retry reads real session directory and restores focus');
   assert.equal(await js("document.activeElement.getAttribute('aria-label')"), 'Old conversation');
   assert(fs.readFileSync(oldFile).equals(beforeRead));
   const original = fs.readFileSync(oldFile);
