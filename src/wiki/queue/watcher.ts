@@ -2,6 +2,9 @@ import path from 'node:path';
 import fs from 'node:fs';
 import chokidar, { type FSWatcher } from 'chokidar';
 import fastGlob from 'fast-glob';
+import micromatch from 'micromatch';
+import { Readable } from 'node:stream';
+import { setTimeout as delay } from 'node:timers/promises';
 import { resolveSafePath, SafetyError, type SafetyOptions } from '../../tools/safety.js';
 import { deriveJobId, pushEvent, type QueueJob, type QueueState } from './state.js';
 import { QueueStore } from './store.js';
@@ -28,6 +31,10 @@ export interface WatchTargetConfig {
   fallbackCollection?: string;
   subdirAlias?: Record<string, string>;
   initialScan?: boolean;
+  processing?: 'source' | 'wiki';
+  enabled?: boolean;
+  recursive?: boolean;
+  extensions?: string[];
   ignore?: string[];
 }
 
@@ -41,15 +48,28 @@ export interface ResolvedWatchTarget {
   fallbackCollection?: string;
   subdirAlias: Record<string, string>;
   initialScan: boolean;
+  processing?: 'source' | 'wiki';
+  recursive?: boolean;
+  extensions?: string[];
   ignore: string[];
 }
 
+/** Closing failed: unlike an operational startup error, resource release is unconfirmed. */
+export class WatcherCloseError extends AggregateError {
+  constructor(errors: unknown[]) { super(errors, 'Failed to close file watchers'); this.name = 'WatcherCloseError'; }
+}
+
 export interface RunWatcherOptions {
+  /** Native events can be lost; reconcile newly appearing paths without polling file bodies. */
+  reconcileIntervalMs?: number;
+  resolvePlaceholder?: ResolveWatchPlaceholder;
   store: QueueStore;
   targets: WatchTargetConfig[];
   /** 用于 wikiRoot 自写循环防御 + 沙箱校验。 */
   safety: SafetyOptions;
   signal: AbortSignal;
+  /** Called after every target is ready; startup failures reject runWatcher instead. */
+  onReady?: () => void;
   /** 控制台事件回调；REPL 内传 noop，CLI watch 命令打 stderr。 */
   log?: (line: string) => void;
   /** 1s 防抖窗口（重复事件去重）。测试可调短。 */
@@ -76,6 +96,55 @@ const DEFAULT_IGNORED_PATTERNS: RegExp[] = [
 
 export function isDefaultIgnored(p: string): boolean {
   return DEFAULT_IGNORED_PATTERNS.some((re) => re.test(p));
+}
+
+/** Filename is a discovery hint only. The host must verify cloud metadata. */
+export function placeholderSourcePath(file: string): string | null {
+  const name = path.basename(file);
+  if (!name.startsWith('.') || !name.endsWith('.icloud')) return null;
+  const original = name.slice(1, -7);
+  if (!original || original.startsWith('.') || /[\\/\0]/.test(original) || isDefaultIgnored(path.dirname(file))) return null;
+  const source = path.join(path.dirname(file), original);
+  return isDefaultIgnored(source) ? null : source;
+}
+export type ResolveWatchPlaceholder = (file: string, signal?: AbortSignal) => Promise<string | null>;
+
+function ignoredByUser(target: ResolvedWatchTarget, file: string): boolean {
+  if (!target.ignore.length) return false;
+  const patterns = fastGlob.generateTasks(['**/*'], { ignore: target.ignore }).flatMap(task => task.negative);
+  const parts = path.relative(target.path, file).split(path.sep);
+  const names: string[] = [];
+  for (let end = 1; end <= parts.length; end++) {
+    const relative = parts.slice(0, end).join('/');
+    const absolute = path.resolve(target.path, ...parts.slice(0, end)).split(path.sep).join('/');
+    names.push(relative, absolute);
+    if (end < parts.length) names.push(relative + '/', absolute + '/');
+  }
+  return names.some(name => micromatch.isMatch(name, patterns, { dot: true, nonegate: true }));
+}
+
+/** Same path/scope rules for live events and inventory; never opens source bytes. */
+async function resolveWatchFile(target: ResolvedWatchTarget, file: string, signal?: AbortSignal,
+  resolvePlaceholder?: ResolveWatchPlaceholder): Promise<string | null> {
+  signal?.throwIfAborted();
+  const abs = path.resolve(file); const relative = path.relative(target.path, abs);
+  if (!relative || relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative) ||
+      target.recursive === false && relative.includes(path.sep)) return null;
+  const candidate = resolvePlaceholder ? placeholderSourcePath(abs) : null;
+  if (isDefaultIgnored(abs) && !candidate || ignoredByUser(target, abs) || candidate && ignoredByUser(target, candidate)) return null;
+  if (fs.realpathSync(target.path) !== target.realPath) throw new Error('文件夹位置已变化，请重新选择。');
+  try {
+    if (!fs.lstatSync(abs).isFile()) return null;
+    // No symlink traversal below the explicitly chosen root, even after a move.
+    if (fs.realpathSync(path.dirname(abs)) !== path.resolve(target.realPath, path.dirname(relative))) return null;
+  } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null; throw error; }
+  if (!candidate) return abs;
+  const source = await resolvePlaceholder!(abs, signal);
+  signal?.throwIfAborted();
+  if (source === null) return null;
+  if (source !== candidate) throw new Error('云文件元数据指向了不同路径，未加入任务。');
+  if (fs.realpathSync(target.path) !== target.realPath) throw new Error('文件夹位置已变化，请重新选择。');
+  return source;
 }
 
 /** 子目录名是否文件系统安全：拒绝 path 分隔符、null、`.`/`..`、隐藏、首尾空白。 */
@@ -195,6 +264,9 @@ export function resolveWatchTarget(
       `watch path overlaps wikiRoot (${realWiki}): refusing to watch — would cause self-write loop`,
     );
   }
+  if (!fs.statSync(safe).isDirectory()) throw new Error('监听位置不是文件夹。');
+  for (const name of [cfg.collection, cfg.fallbackCollection, ...Object.values(cfg.subdirAlias ?? {})])
+    if (name !== undefined && !isFilesystemSafeName(name)) throw new Error('集合名称无效。');
 
   if (!cfg.collection && !cfg.collectionFromSubdir) {
     throw new Error(
@@ -210,6 +282,9 @@ export function resolveWatchTarget(
     fallbackCollection: cfg.fallbackCollection,
     subdirAlias: cfg.subdirAlias ?? {},
     initialScan: !!cfg.initialScan,
+    processing: cfg.processing ?? 'wiki',
+    recursive: cfg.recursive !== false,
+    extensions: cfg.extensions,
     ignore: cfg.ignore ?? [],
   };
 }
@@ -219,9 +294,55 @@ function isWithin(parent: string, child: string): boolean {
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
 }
 
+/** Physical source identity for watching; changing a collection never resets existing work. */
+export function watchSourceKey(file: string): string {
+  try { return fs.realpathSync(file); } catch {
+    // A promised file has no inode yet; normalize its existing parent so aliases
+    // keep the same identity after download and when the collection changes.
+    try { return path.join(fs.realpathSync(path.dirname(file)), path.basename(file)); }
+    catch { return path.resolve(file); }
+  }
+}
+
+export function watchExtensions(target: Pick<WatchTargetConfig, 'extensions'>, available: string[]): string[] {
+  const normalized = [...new Set(available.map(ext => (ext.startsWith('.') ? ext : `.${ext}`).toLowerCase()))];
+  if (target.extensions === undefined) return normalized;
+  if (!target.extensions.length || target.extensions.some(ext => !normalized.includes(ext.toLowerCase())))
+    throw new Error('请选择当前转换器支持的文件类型。');
+  return [...new Set(target.extensions.map(ext => ext.toLowerCase()))];
+}
+
+/** Shared discovery for preview and initial admission. Does not open file contents. */
+export async function* scanWatchFiles(target: ResolvedWatchTarget, signal?: AbortSignal,
+  resolvePlaceholder?: ResolveWatchPlaceholder, knownPaths?: ReadonlySet<string>): AsyncGenerator<string> {
+  signal?.throwIfAborted();
+  if (fs.realpathSync(target.path) !== target.realPath) throw new Error('文件夹位置已变化，请重新选择。');
+  const stream = fastGlob.stream('**/*', { cwd: target.path, absolute: true, onlyFiles: true,
+    dot: Boolean(resolvePlaceholder), followSymbolicLinks: false, deep: target.recursive === false ? 1 : Infinity,
+    ignore: [...target.ignore, '**/.*/**', '**/node_modules/**', '**/wiki/**', '**/outputs/**'], suppressErrors: false });
+  if (!(stream instanceof Readable)) throw new Error('目录扫描器不支持取消。');
+  const abort = () => stream.destroy(signal!.reason instanceof Error ? signal!.reason : new Error('扫描已取消。'));
+  signal?.addEventListener('abort', abort, { once: true });
+  const seen = new Set<string>();
+  try {
+    for await (const entry of stream) {
+      signal?.throwIfAborted();
+      const logical = placeholderSourcePath(String(entry)) ?? String(entry);
+      if (knownPaths?.has(watchSourceKey(logical))) continue;
+      const file = await resolveWatchFile(target, String(entry), signal, resolvePlaceholder);
+      if (file) {
+        const key = watchSourceKey(file);
+        if (!seen.has(key)) { seen.add(key); yield file; }
+      }
+    }
+    signal?.throwIfAborted();
+    if (fs.realpathSync(target.path) !== target.realPath) throw new Error('文件夹位置已变化，请重新选择。');
+  } finally { signal?.removeEventListener('abort', abort); stream.destroy(); }
+}
+
 /**
  * 把单个文件入队（add 或 change）。已存在的 job：
- *   - change（force=true）：reset 为 pending、attempts=0、force=true，让 worker 必重跑
+ *   - change：仅登记 sourceChangedAt，保留结果/状态，等待用户主动生成新版
  *   - add（force=false）：completed 不动；dead 不动（避免无限自愈）；其他状态保持
  *
  * 返回新增/重置/跳过的标记，便于上层日志统计。
@@ -234,16 +355,19 @@ export function enqueueFromWatch(
   collection: string,
   kind: 'add' | 'change',
   subpath?: string,
+  processing?: 'source' | 'wiki',
 ): EnqueueResult {
-  const force = kind === 'change';
+  const force = false;
   const id = deriveJobId(absFile, collection);
   let outcome: EnqueueResult = 'skipped';
   store.mutate((s: QueueState) => {
-    const existing = s.jobs[id];
+    const key = watchSourceKey(absFile);
+    const existing = s.jobs[id] ?? Object.values(s.jobs).find(job => job.file && watchSourceKey(job.file) === key);
     if (!existing) {
       const job: QueueJob = {
         id,
         file: absFile,
+        ...(processing ? { processing } : {}),
         collection,
         force,
         status: 'pending',
@@ -261,32 +385,16 @@ export function enqueueFromWatch(
       outcome = 'added';
       return;
     }
-    if (existing.status === 'running') {
-      // 在飞，让它跑完。当前内容如果还会变，下次 change 会再触发。
-      outcome = 'skipped';
-      return;
-    }
-    if (force) {
-      // change 事件：强制 reset 让 worker 重跑（即使原状态是 dead 也复活）
-      existing.status = 'pending';
-      existing.attempts = 0;
-      existing.force = true;
-      existing.lastError = undefined;
-      existing.startedAt = undefined;
-      existing.completedAt = undefined;
-      existing.finalEntryId = undefined;
-      existing.nextEarliestRunAt = undefined;
-      // subpath 同步：change 事件可能因为源文件被移动而改了子路径，得跟着更新
-      if (subpath !== undefined) existing.subpath = subpath;
-      else delete existing.subpath;
+    if (kind === 'change') {
+      // Preserve the result and execution state. Observing a change is not consent
+      // to rewrite an existing Wiki or to repeat a failed/uncertain operation.
+      existing.sourceChangedAt = new Date().toISOString();
       pushEvent(s, {
-        ts: new Date().toISOString(),
-        jobId: id,
-        kind: 'enqueued',
-        msg: 'watcher:change → reset',
+        ts: existing.sourceChangedAt,
+        jobId: existing.id,
+        kind: 'progress',
+        msg: 'source changed; existing Wiki retained; create a new version explicitly',
       });
-      outcome = 'reset';
-      return;
     }
     // add 命中已有 job：不动（completed 跳过 = 幂等；dead 等用户手动 retry）
     outcome = 'skipped';
@@ -304,31 +412,36 @@ export async function initialScanEnqueue(
   store: QueueStore,
   target: ResolvedWatchTarget,
   extensions: string[] = ['.md'],
+  signal?: AbortSignal,
+  resolvePlaceholder?: ResolveWatchPlaceholder,
 ): Promise<number> {
-  const glob = extensionsToGlob(extensions);
-  const files = await fastGlob(glob, {
-    cwd: target.path,
-    absolute: true,
-    onlyFiles: true,
-    dot: false,
-    followSymbolicLinks: false,
-    ignore: target.ignore,
-  });
+  if (signal?.aborted) return 0;
+  const exts = watchExtensions(target, extensions);
+  const files: string[] = [];
+  try {
+    for await (const file of scanWatchFiles(target, signal, resolvePlaceholder)) {
+      if (exts.includes(path.extname(file).toLowerCase())) files.push(file);
+    }
+  } catch (error) { if (signal?.aborted) return 0; throw error; }
+  if (signal?.aborted) return 0;
   let added = 0;
   store.mutate((s: QueueState) => {
+    const known = new Set(Object.values(s.jobs).flatMap(job => job.file ? [watchSourceKey(job.file)] : []));
     for (const abs of files) {
-      // 默认 ignored 双重过滤（fast-glob 已经吃了 dotfiles，但这里兜底覆盖
-      // outputs/wiki/node_modules/.icloud）
+      // Only logical original paths reach admission; hidden placeholders never do.
       if (isDefaultIgnored(abs)) continue;
       const collection = resolveCollectionForFile(abs, target);
       if (!collection) continue;
       const id = deriveJobId(abs, collection);
-      if (s.jobs[id]) continue;
+      const key = watchSourceKey(abs);
+      if (s.jobs[id] || known.has(key)) continue;
+      known.add(key);
       const ts = new Date().toISOString();
       const sub = deriveSubpath(target, abs);
       s.jobs[id] = {
         id,
         file: abs,
+        ...(target.processing ? { processing: target.processing } : {}),
         collection,
         force: false,
         status: 'pending',
@@ -353,9 +466,10 @@ interface RunningWatcher {
  *
  * 启动顺序：
  *   1. 解析所有 target（沙箱、wikiRoot 重叠校验）→ 任一失败立即抛
- *   2. 对每个 target，可选先做 initialScan
+ *   2. 对每个 target，导入已有文件或只记录已有路径（不导入）
  *   3. 起 chokidar，subscribe 'add' / 'change'
- *   4. 等 signal.aborted → 关所有 watcher → 退出
+ *   4. 全部 ready 后补查一次，此后每 30s 补查新路径；等待写入稳定再入队
+ *   5. 等 signal.aborted → 取消并 drain 补查 / 入队，关所有 watcher → 退出
  */
 export async function runWatcher(opts: RunWatcherOptions): Promise<void> {
   const {
@@ -367,16 +481,36 @@ export async function runWatcher(opts: RunWatcherOptions): Promise<void> {
     cooldownMs = 1000,
     extensions = ['.md'],
   } = opts;
-  if (targets.length === 0) return;
+  if (signal.aborted) return;
+  if (targets.length === 0) { opts.onReady?.(); return; }
   // 规范化：小写 + 含点
   const exts = extensions.map((e) => (e.startsWith('.') ? e : `.${e}`).toLowerCase());
 
   const resolved: ResolvedWatchTarget[] = [];
   for (const t of targets) {
-    resolved.push(resolveWatchTarget(t, safety));
+    if (t.enabled === false) continue;
+    const target = resolveWatchTarget(t, safety);
+    watchExtensions(target, exts);
+    resolved.push(target);
   }
 
   const running: RunningWatcher[] = [];
+  const dispatchAbort = new AbortController();
+  const dispatchSignal = AbortSignal.any([signal, dispatchAbort.signal]);
+  let closing = false;
+  let dispatches = Promise.resolve();
+  let dispatchError: unknown;
+  let reconcileTimer: ReturnType<typeof setTimeout> | undefined;
+  let reconciliation = Promise.resolve();
+  const reconcilers: Array<() => Promise<void>> = [];
+  let wakeOnError: (() => void) | undefined;
+  const fail = (error: unknown) => {
+    if (signal.aborted || closing) return;
+    dispatchError = error instanceof Error ? error : new Error(String(error));
+    closing = true;
+    dispatchAbort.abort();
+    wakeOnError?.();
+  };
   // 文件级 cooldown：chokidar awaitWriteFinish 已经吃掉绝大多数重复事件，这层
   // 兜底防御编辑器异常或多 watcher 监听同一目录的情况。
   const lastSeen = new Map<string, number>();
@@ -388,83 +522,169 @@ export async function runWatcher(opts: RunWatcherOptions): Promise<void> {
     return false;
   }
 
-  for (const target of resolved) {
-    if (target.initialScan) {
-      const n = await initialScanEnqueue(store, target, exts);
-      log(`[watch] initial-scan ${target.path} → enqueued ${n} new file(s)`);
-    }
-
-    // chokidar `ignored` 接受 RegExp / glob / 函数。我们用函数把
-    // DEFAULT_IGNORED_PATTERNS + 用户 globs 合一处。
-    const userGlobs = target.ignore;
-    const watcher = chokidar.watch(target.path, {
-      ignored: (testPath: string): boolean => {
-        if (isDefaultIgnored(testPath)) return true;
-        if (userGlobs.length === 0) return false;
-        // chokidar 会把 user globs 也喂给我们的函数，但人手写 glob 自己匹配较麻烦；
-        // 退化做法：相对路径前缀匹配 + 简单通配。生产里更准确的方案是引入
-        // micromatch，但当前依赖里没有，先用基础匹配兜住常见场景。
-        const rel = path.relative(target.path, testPath);
-        return userGlobs.some((g) => simpleGlobMatch(rel, g));
-      },
-      ignoreInitial: true, // initialScan 是我们自己做的，chokidar 不要再发 add
-      followSymlinks: false,
-      awaitWriteFinish: {
-        stabilityThreshold: 500,
-        pollInterval: 100,
-      },
-      // 启用 polling 由调用方在测试里通过 chokidar 自己的 env 覆盖；生产默认用 native
-    });
-
-    function dispatch(kind: 'add' | 'change', file: string): void {
-      const abs = path.resolve(file);
-      const ext = path.extname(abs).toLowerCase();
-      if (!exts.includes(ext)) return;
-      if (isDefaultIgnored(abs)) return;
-      // 兜底：再次确认不在 wikiRoot 之内（即使配置正确，也防止 symlink/realpath 漂移）
-      const realWiki = (() => {
+  try {
+    for (const target of resolved) {
+      const targetExts = watchExtensions(target, exts);
+      const knownPaths = new Set<string>();
+      if (signal.aborted || closing) break;
+      if (target.initialScan) {
+        const n = await initialScanEnqueue(store, target, exts, dispatchSignal, opts.resolvePlaceholder);
+        log(`[watch] initial-scan ${target.path} → enqueued ${n} new file(s)`);
+        for (const job of Object.values(store.load().jobs)) if (job.file) knownPaths.add(watchSourceKey(job.file));
+      } else {
+        // Snapshot exclusions before subscribing. Enumerate names/metadata only:
+        // existing files remain excluded when the user chose "new files only".
         try {
-          return fs.realpathSync(safety.wikiRoot);
-        } catch {
-          return safety.wikiRoot;
-        }
-      })();
-      if (isWithin(realWiki, abs)) return;
-      if (recentlySeen(abs)) return;
+          for await (const file of scanWatchFiles(target, dispatchSignal, opts.resolvePlaceholder))
+            knownPaths.add(watchSourceKey(file));
+        } catch (error) { if (!dispatchSignal.aborted) throw error; }
+      }
 
-      const collection = resolveCollectionForFile(abs, target);
-      if (!collection) {
-        log(`[watch] skip ${abs} (no collection — direct child of root with no fallback?)`);
-        return;
+      if (signal.aborted || closing) break;
+
+      // Chokidar prunes internal directories. Custom globs are checked on the
+      // actual file by the same glob engine as preview/initial scan.
+      const watcher = chokidar.watch(target.path, {
+        ignored: file => isDefaultIgnored(file) && !(opts.resolvePlaceholder && placeholderSourcePath(file)),
+        ignoreInitial: true, // initialScan 是我们自己做的，chokidar 不要再发 add
+        followSymlinks: false,
+        depth: target.recursive === false ? 0 : undefined,
+        awaitWriteFinish: {
+          stabilityThreshold: 500,
+          pollInterval: 100,
+        },
+        // 启用 polling 由调用方在测试里通过 chokidar 自己的 env 覆盖；生产默认用 native
+      });
+
+      running.push({ watcher, target });
+      async function dispatch(kind: 'add' | 'change', file: string): Promise<void> {
+        if (closing || signal.aborted) return;
+        const candidate = opts.resolvePlaceholder && placeholderSourcePath(file);
+        const key = watchSourceKey(candidate || file);
+        if (kind === 'add' && knownPaths.has(key)) return;
+        const ext = path.extname(candidate || file).toLowerCase();
+        if (!targetExts.includes(ext)) return;
+        const abs = await resolveWatchFile(target, file, dispatchSignal, opts.resolvePlaceholder);
+        if (!abs || closing || signal.aborted) return;
+        // 兜底：再次确认不在 wikiRoot 之内（即使配置正确，也防止 symlink/realpath 漂移）
+        const realWiki = (() => {
+          try {
+            return fs.realpathSync(safety.wikiRoot);
+          } catch {
+            return safety.wikiRoot;
+          }
+        })();
+        if (isWithin(realWiki, abs)) return;
+        if (recentlySeen(abs)) return;
+
+        const collection = resolveCollectionForFile(abs, target);
+        if (!collection) {
+          log(`[watch] skip ${abs} (no collection — direct child of root with no fallback?)`);
+          return;
+        }
+        // Changes to a placeholder describe cloud metadata, not new source bytes.
+        const result = enqueueFromWatch(store, abs, collection, candidate ? 'add' : kind, deriveSubpath(target, abs), target.processing);
+        knownPaths.add(key);
+        if (result !== 'skipped') {
+          log(`[watch] ${kind} ${abs} → ${collection} (${result})`);
+        }
       }
-      const result = enqueueFromWatch(store, abs, collection, kind, deriveSubpath(target, abs));
-      if (result !== 'skipped') {
-        log(`[watch] ${kind} ${abs} → ${collection} (${result})`);
-      }
+
+      const schedule = (kind: 'add' | 'change', file: string) => {
+        if (closing || signal.aborted || dispatchError) return;
+        dispatches = dispatches.then(() => dispatch(kind, file)).catch(fail);
+      };
+      const revision = (file: string) => {
+        try {
+          const stat = fs.lstatSync(file, { bigint: true });
+          return [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].map(String).join(':');
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 'unavailable';
+          throw error;
+        }
+      };
+      reconcilers.push(async () => {
+        const candidates = new Map<string, string>();
+        for await (const file of scanWatchFiles(target, dispatchSignal, opts.resolvePlaceholder, knownPaths)) {
+          if (!targetExts.includes(path.extname(file).toLowerCase())) continue;
+          const physical = opts.resolvePlaceholder && !fs.existsSync(file)
+            ? path.join(path.dirname(file), `.${path.basename(file)}.icloud`) : file;
+          candidates.set(physical, revision(physical));
+        }
+        if (!candidates.size) return;
+        // Match awaitWriteFinish's stability window. Never send a still-changing
+        // file to the worker merely because its native event was missed.
+        await delay(500, undefined, { signal: dispatchSignal });
+        for (const [file, before] of candidates) {
+          if (closing || dispatchSignal.aborted) return;
+          if (revision(file) === before) schedule('add', file);
+        }
+        await dispatches;
+      });
+      watcher.on('add', file => schedule('add', file));
+      watcher.on('change', file => schedule('change', file));
+      watcher.on('error', (err) => {
+        fail(err);
+        log(`[watch] error on ${target.path}: ${(err as Error).message}`);
+      });
+
+      // A watcher can fail or be cancelled before emitting ready.
+      await new Promise<void>((resolve, reject) => {
+        const cleanup = () => {
+          watcher.off('ready', ready);
+          watcher.off('error', failed);
+          signal.removeEventListener('abort', aborted);
+          wakeOnError = undefined;
+        };
+        const ready = () => { cleanup(); resolve(); };
+        const failed = (error: unknown) => { cleanup(); reject(error); };
+        const aborted = () => { cleanup(); resolve(); };
+        wakeOnError = () => failed(dispatchError);
+        watcher.once('ready', ready);
+        watcher.once('error', failed);
+        signal.addEventListener('abort', aborted, { once: true });
+        if (signal.aborted) aborted();
+        else if (dispatchError) failed(dispatchError);
+      });
+      if (!signal.aborted) log(`[watch] ready ${target.path}`);
     }
 
-    watcher.on('add', (file) => dispatch('add', file));
-    watcher.on('change', (file) => dispatch('change', file));
-    watcher.on('error', (err) => {
-      log(`[watch] error on ${target.path}: ${(err as Error).message}`);
+    if (dispatchError) throw dispatchError;
+    const reconcile = () => {
+      if (closing || signal.aborted) return;
+      reconciliation = (async () => { for (const check of reconcilers) {
+        if (closing || signal.aborted) return;
+        await check();
+      } })().catch(error => { if (!dispatchSignal.aborted) fail(error); }).finally(() => {
+        if (!closing && !signal.aborted) reconcileTimer = setTimeout(reconcile, Math.max(1000, opts.reconcileIntervalMs ?? 30_000));
+      });
+    };
+    if (reconcilers.length && !signal.aborted) reconcileTimer = setTimeout(reconcile, 0);
+    if (!signal.aborted) opts.onReady?.();
+    await new Promise<void>((resolve) => {
+      if (signal.aborted || dispatchError) return resolve();
+      const finish = () => {
+        signal.removeEventListener('abort', finish);
+        wakeOnError = undefined;
+        resolve();
+      };
+      wakeOnError = finish;
+      signal.addEventListener('abort', finish, { once: true });
     });
-
-    // 等到 ready 一次，确保 initialScan 之外新加的文件不会漏
-    await new Promise<void>((res) => {
-      watcher.once('ready', () => res());
-    });
-    log(`[watch] ready ${target.path}`);
-    running.push({ watcher, target });
+    if (dispatchError) throw dispatchError;
+  } finally {
+    closing = true;
+    dispatchAbort.abort();
+    clearTimeout(reconcileTimer);
+    // allSettled waits for every close even when one fails. Dispatch is already
+    // disabled, so a failed close cannot perform late state writes.
+    const results = await Promise.allSettled(running.map(({ watcher }) => Promise.resolve().then(() => watcher.close())));
+    await reconciliation;
+    await dispatches;
+    const failures = results.flatMap(result => result.status === 'rejected' ? [result.reason] : []);
+    if (failures.length) throw new WatcherCloseError(failures);
   }
 
-  // 等 abort
-  await new Promise<void>((res) => {
-    if (signal.aborted) return res();
-    signal.addEventListener('abort', () => res(), { once: true });
-  });
-
-  // 关所有 watcher
-  await Promise.all(running.map((r) => r.watcher.close()));
 }
 
 /**
@@ -480,21 +700,4 @@ export function extensionsToGlob(exts: string[]): string {
   if (cleaned.length === 0) return '**/*.md';
   if (cleaned.length === 1) return `**/*.${cleaned[0]}`;
   return `**/*.{${cleaned.join(',')}}`;
-}
-
-/**
- * 一个超简化的 glob 匹配：仅支持 `*` 和 `**`（不含 `?` / `[...]` / `{a,b}`）。
- * 想要更准确请引入 micromatch。当前依赖里没有，避免临时增包。
- */
-function simpleGlobMatch(input: string, pattern: string): boolean {
-  // 把 glob 转 regex：** → .*, * → [^/]*
-  const re =
-    '^' +
-    pattern
-      .replace(/[.+^${}()|[\]\\]/g, '\\$&')
-      .replace(/\*\*/g, '__GLOBSTAR__')
-      .replace(/\*/g, '[^/]*')
-      .replace(/__GLOBSTAR__/g, '.*') +
-    '$';
-  return new RegExp(re).test(input);
 }

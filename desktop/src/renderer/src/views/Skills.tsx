@@ -11,20 +11,38 @@ import type {
 } from '../../../shared/protocol';
 
 /**
- * 技能管理页（PRD-desktop-skill-manager）：策展的 bundled 建议清单 + 安装状态。
- * 点安装 = 复制 bundled → skillDirs[0] 并全量重建（重置当前会话）；已装且声明
+ * 技能管理页：已安装技能与 bundled 建议清单共用现有注册表。
+ * 点安装 = 复制 bundled → skillDirs[0] 并重建运行服务；已装且声明
  * auth_env 的 skill 在卡片内联配置 appkey（写 config.json secrets + process.env，即时生效，不重建）。
  */
-export function Skills() {
+export function Skills({ section }: { section?: 'skills' | 'lark' | 'weread' } = {}) {
   const { t } = useTranslation();
   const skills = useStore((s) => s.skills);
   const skillsBusy = useStore((s) => s.skillsBusy);
+  const loading = useStore(s => s.skillsLoading);
+  const error = useStore(s => s.skillsError);
+  const reload = useStore(s => s.loadSkills);
   const installSkill = useStore((s) => s.installSkill);
   const removeSkill = useStore((s) => s.removeSkill);
 
   const onUninstall = (name: string) => {
     if (window.confirm(t('skills.confirmUninstall', { name }))) void removeSkill(name);
   };
+  const feedback = <>
+    {loading && <p role="status">{t('skills.loading')}</p>}
+    {error && <div role="alert"><p>{error}</p><Button size="sm" disabled={skillsBusy || loading} onClick={() => void reload()}>{t('skills.refresh')}</Button></div>}
+  </>;
+  const disabled = skillsBusy || loading || Boolean(error);
+
+  if (section) {
+    const visible = skills.filter(skill => section === 'skills' ? !['lark', 'weread'].includes(skill.name) : skill.name === section);
+    return <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+      {feedback}
+      {visible.length ? visible.map(skill => <SkillCard key={skill.name} skill={skill} busy={disabled}
+        onInstall={() => void installSkill(skill.name)} onUninstall={() => onUninstall(skill.name)} />)
+        : !loading && !error && <p>{t('skills.empty')}</p>}
+    </div>;
+  }
 
   return (
     <div style={{ height: '100%', display: 'flex', flexDirection: 'column', background: 'var(--surface-window)' }}>
@@ -46,12 +64,13 @@ export function Skills() {
             <span style={{ fontSize: 'var(--text-subhead)', color: 'var(--text-tertiary)' }}>{t('skills.subtitle')}</span>
           </div>
 
-          {skills.length === 0 ? (
+          {feedback}
+          {skills.length === 0 ? !loading && !error && (
             <div style={{ padding: '48px 0', textAlign: 'center', color: 'var(--text-tertiary)', fontSize: 'var(--text-subhead)' }}>
               {t('skills.empty')}
             </div>
           ) : (
-            skills.map((sk) => <SkillCard key={sk.name} skill={sk} busy={skillsBusy} onInstall={() => void installSkill(sk.name)} onUninstall={() => onUninstall(sk.name)} />)
+            skills.map((sk) => <SkillCard key={sk.name} skill={sk} busy={disabled} onInstall={() => void installSkill(sk.name)} onUninstall={() => onUninstall(sk.name)} />)
           )}
         </div>
       </div>
@@ -115,19 +134,19 @@ function SkillCard({
       {skill.installed && skill.requiredEnv.length > 0 && (
         <div style={{ borderTop: '0.5px solid var(--separator)', padding: '12px 20px', display: 'flex', flexDirection: 'column', gap: 10 }}>
           {skill.requiredEnv.map((env) => (
-            <EnvField key={env.name} env={env} />
+            <EnvField key={env.name} env={env} blocked={busy} />
           ))}
         </div>
       )}
 
       {/* 已安装且声明了自测探针 → 就地「测试」按钮（闭环验证是否可用） */}
-      {skill.installed && skill.testable && <TestSection name={skill.name} />}
+      {skill.installed && skill.testable && <TestSection name={skill.name} blocked={busy} />}
     </Card>
   );
 }
 
 /** 技能自测：点一下跑 skill 声明的探针，就地显示可用 / 不可用 + 原因。 */
-function TestSection({ name }: { name: string }) {
+function TestSection({ name, blocked }: { name: string; blocked: boolean }) {
   const { t } = useTranslation();
   const testSkill = useStore((s) => s.testSkill);
   const [busy, setBusy] = React.useState(false);
@@ -151,7 +170,7 @@ function TestSection({ name }: { name: string }) {
         size="sm"
         variant="secondary"
         iconLeft={busy ? <Spinner size={12} /> : <FlaskConical size={13} />}
-        disabled={busy}
+        disabled={busy || blocked}
         onClick={() => void run()}
       >
         {busy ? t('skills.testing') : t('skills.test')}
@@ -228,24 +247,30 @@ function ReqField({ req }: { req: SkillReqDTO }) {
   );
 }
 
-function EnvField({ env }: { env: SkillEnvDTO }) {
+function EnvField({ env, blocked }: { env: SkillEnvDTO; blocked: boolean }) {
   const { t } = useTranslation();
   const setSkillEnv = useStore((s) => s.setSkillEnv);
   const [val, setVal] = React.useState('');
   const [busy, setBusy] = React.useState(false);
+  const [error, setError] = React.useState('');
+  const saving = React.useRef(false);
 
   const submit = async (clear: boolean) => {
-    setBusy(true);
+    if (saving.current || blocked) return;
+    saving.current = true; setBusy(true); setError('');
     try {
       await setSkillEnv(env.name, clear ? '' : val);
       setVal('');
+    } catch {
+      setError(t('skills.keySaveFailed'));
     } finally {
-      setBusy(false);
+      saving.current = false; setBusy(false);
     }
   };
 
   return (
-    <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+    <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
       <KeyRound size={14} style={{ color: 'var(--text-tertiary)', flex: 'none' }} />
       <code style={{ fontSize: 'var(--text-caption)', color: 'var(--text-secondary)', flex: 'none', minWidth: 130 }}>{env.name}</code>
       <Badge tone={env.set ? 'done' : 'running'} dot>
@@ -254,24 +279,28 @@ function EnvField({ env }: { env: SkillEnvDTO }) {
       <Input
         size="sm"
         type="password"
+        aria-label={env.name}
+        disabled={busy || blocked}
         autoComplete="off"
         placeholder={t('skills.keyPlaceholder', { name: env.name })}
         value={val}
         onChange={(e) => setVal(e.target.value)}
         onKeyDown={(e) => {
-          if (e.key === 'Enter' && val.trim() && !busy) void submit(false);
+          if (e.key === 'Enter' && val.trim() && !busy && !blocked) void submit(false);
         }}
         invalid={!env.set && !val}
-        wrapStyle={{ flex: 1 }}
+        wrapStyle={{ flex: 1, minWidth: 160 }}
       />
-      <Button size="sm" variant="secondary" iconLeft={<Check size={13} />} disabled={busy || !val.trim()} onClick={() => void submit(false)}>
+      <Button size="sm" variant="secondary" iconLeft={<Check size={13} />} disabled={busy || blocked || !val.trim()} onClick={() => void submit(false)}>
         {t('skills.save')}
       </Button>
       {env.set && (
-        <Button size="sm" variant="ghost" disabled={busy} onClick={() => void submit(true)}>
+        <Button size="sm" variant="ghost" disabled={busy || blocked} onClick={() => void submit(true)}>
           {t('skills.clear')}
         </Button>
       )}
+    </div>
+    {error && <p role="alert">{error}</p>}
     </div>
   );
 }

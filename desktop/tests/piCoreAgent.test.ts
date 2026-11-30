@@ -7,6 +7,21 @@
  * 流式还原器**，因此「脱敏出站 / 还原入站」在这条新链路上是被验证过的，不是承诺。
  */
 import { describe, expect, it, vi } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import http from 'node:http';
+import type { Config } from '@core/config.js';
+import { resolvePiModels } from '@core/llm/piAiTransport.js';
+import { LibraryService } from '@core/wiki/library.js';
+import { QueueStore } from '@core/wiki/queue/store.js';
+import { wikiListTool as sourceListTool } from '@core/tools/wiki_list.js';
+import { writeFileTool } from '@core/tools/write_file.js';
+import { SessionManager } from '../src/engine/sessionManager.js';
+import { SessionStore } from '../src/engine/sessionStore.js';
+import type { EngineEvent } from '../src/shared/protocol.js';
+import type { ToolContext } from '@core/tools/index.js';
+import { toToolSpecs } from '../src/engine/piCoreWiring.js';
 import {
   createModels,
   fauxAssistantMessage,
@@ -18,7 +33,7 @@ import {
   type Context as PiContext,
   type Model as PiModel,
 } from '@earendil-works/pi-ai';
-import { compilePresets, Sanitizer } from '@core/security/index.js';
+import { compilePresets, Sanitizer, createSecurityHooks } from '@core/security/index.js';
 import { createStreamRestorer } from '@core/security/streamRestore.js';
 import { PiCoreAgent, type PiCoreToolSpec, type StreamEvents } from '../src/engine/piCoreAgent.js';
 
@@ -46,7 +61,7 @@ function wikiListTool(): { spec: PiCoreToolSpec; calls: unknown[] } {
   };
 }
 
-function setup(opts: { maxToolTurns?: number; withSecurity?: boolean } = {}) {
+function setup(opts: { maxToolTurns?: number; requestTimeoutMs?: number; withSecurity?: boolean } = {}) {
   const faux = fauxProvider();
   const models = createModels();
   models.setProvider(faux.provider);
@@ -70,6 +85,7 @@ function setup(opts: { maxToolTurns?: number; withSecurity?: boolean } = {}) {
     systemPrompt: 'You are pith-wiki.',
     tools: [tool.spec],
     ...(opts.maxToolTurns ? { maxToolTurns: opts.maxToolTurns } : {}),
+    ...(opts.requestTimeoutMs ? { requestTimeoutMs: opts.requestTimeoutMs } : {}),
     ...(security ? { security } : {}),
   });
   return { faux, agent, tool, sanitizer };
@@ -97,6 +113,87 @@ function collect(): { events: StreamEvents; rounds: Array<{ name: string; ok: bo
 }
 
 describe('PiCoreAgent — pi-agent-core loop 跑 pith 工具', () => {
+  it('uses the real write receipt for collision-safe artifact cards and persisted output origins', async () => {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'pith-pi-output-origin-')));
+    try {
+      const output = path.join(root, 'wiki/results'); fs.mkdirSync(output, { recursive: true });
+      const old = path.join(output, 'report.md'); fs.writeFileSync(old, '# Keep old report\r\n');
+      const ctx = { config: { workspaceRoot: root, wikiRoot: path.join(root, 'wiki'), digestCollection: 'results',
+        maxToolPayloadBytes: 10000, readOnly: false } } as ToolContext;
+      const faux = fauxProvider(); const models = createModels(); models.setProvider(faux.provider);
+      const agent = new PiCoreAgent({ models, model: faux.getModel() as never, systemPrompt: 'test',
+        tools: toToolSpecs([writeFileTool], ctx) });
+      faux.setResponses([
+        fauxAssistantMessage([fauxToolCall('write_file', { path: 'report.md', content: '# New report' }, { id: 'write' })], { stopReason: 'toolUse' }),
+        fauxAssistantMessage([fauxText('完成')]),
+      ]);
+      const sessions = new SessionStore(path.join(root, 'sessions')); const events: EngineEvent[] = [];
+      const manager = new SessionManager(sessions, () => ({ agent, model: 'fake', provider: 'fake' }), e => events.push(e), output);
+      const session = manager.create(); await manager.send(session.id, 'write report');
+      const actual = path.join(output, 'report-2.md');
+      expect(events.filter(e => e.kind === 'session.artifact')).toEqual([
+        { kind: 'session.artifact', sessionId: session.id, path: actual, name: 'report-2.md' },
+      ]);
+      expect(sessions.findOutputSessions(actual)).toMatchObject({ sessions: [{ id: session.id, relation: 'write' }], incomplete: false });
+      expect(sessions.findOutputSessions(old).sessions).toEqual([]);
+      expect(fs.readFileSync(old, 'utf8')).toBe('# Keep old report\r\n');
+      expect(fs.readFileSync(actual, 'utf8')).toBe('# New report');
+    } finally { fs.rmSync(root, { recursive: true, force: true }); }
+  });
+
+  it('passes each turn scope to real source tools and clears it on the next unscoped turn', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pith-pi-source-scope-'));
+    try {
+      const wikiRoot = path.join(root, 'wiki'); fs.mkdirSync(wikiRoot);
+      const queue = new QueueStore(path.join(root, 'queue.json'));
+      for (const collection of ['work', 'private']) {
+        const file = path.join(root, `${collection}.md`); fs.writeFileSync(file, collection);
+        queue.mutate(s => { s.jobs[collection] = { id: collection, file, collection, status: 'dead', force: false, attempts: 1, enqueuedAt: '2026-11-11' }; });
+      }
+      const ctx = { library: new LibraryService(wikiRoot), config: { workspaceRoot: root, wikiRoot, queueStatePath: queue.path,
+        maxToolPayloadBytes: 10000, readOnly: true } } as ToolContext;
+      const faux = fauxProvider(); const models = createModels(); models.setProvider(faux.provider);
+      const getTools = vi.fn(async scope => toToolSpecs([sourceListTool], { ...ctx, scope }));
+      const agent = new PiCoreAgent({ models, model: faux.getModel() as never, systemPrompt: 'test', tools: [], getTools });
+      faux.setResponses([
+        fauxAssistantMessage([fauxToolCall('wiki_list', {}, { id: 'scoped' })], { stopReason: 'toolUse' }), fauxAssistantMessage([fauxText('first')]),
+        fauxAssistantMessage([fauxToolCall('wiki_list', {}, { id: 'all' })], { stopReason: 'toolUse' }), fauxAssistantMessage([fauxText('second')]),
+      ]);
+      const scope = { collections: ['work'], folders: [], entryIds: [] };
+      await agent.send('work only', { scope }); await agent.send('all sources');
+      expect(getTools.mock.calls.map(args => args[0])).toEqual([scope, undefined]);
+      const results = (agent.exportHistory() as any[]).filter(message => message.role === 'tool').map(message => JSON.parse(message.content));
+      expect(results[0].items.map((item: any) => item.collection)).toEqual(['work']);
+      expect(results[1].items.map((item: any) => item.collection).sort()).toEqual(['private', 'work']);
+      expect(ctx.scope).toBeUndefined();
+    } finally { fs.rmSync(root, { recursive: true, force: true }); }
+  });
+  it('native tool schema is masked outbound and restored before strict execution; errors remain errors', async () => {
+    const faux = fauxProvider(); const models = createModels(); models.setProvider(faux.provider);
+    const sanitizer = new Sanitizer(compilePresets({ phone: 'mask', idCard: 'off', bankCard: 'off', email: 'off', apiKey: 'off' }));
+    const calls: unknown[] = []; const contexts: PiContext[] = [];
+    const agent = new PiCoreAgent({ models, model: faux.getModel() as never, systemPrompt: 'test',
+      security: { maskText: t => sanitizer.sanitize(t).text, restoreText: t => sanitizer.restore(t).text,
+        createRestorer: () => createStreamRestorer(sanitizer) },
+      tools: [{ name: 'native', description: `Lookup ${PHONE}`, preserveArguments: true,
+        parameters: { type: 'object', properties: { phone: { const: PHONE } }, required: ['phone'] },
+        execute: async args => { calls.push(args); return { ok: false, error: 'MCP call_failed', outcome: 'unknown' }; } }],
+    });
+    faux.setResponses([(context: PiContext) => {
+      contexts.push(context);
+      expect(JSON.stringify(context)).not.toContain(PHONE);
+      const phone = (context.tools![0].parameters as any).properties.phone.const;
+      return fauxAssistantMessage([fauxToolCall('native', { phone }, { id: 'c1' })], { stopReason: 'toolUse' });
+    }, (context: PiContext) => {
+      contexts.push(context);
+      return fauxAssistantMessage([fauxText('uncertain')]);
+    }]);
+    const c = collect(); await agent.send('lookup', { events: c.events });
+    expect(calls).toEqual([{ phone: PHONE }]);
+    expect(c.rounds[0].ok).toBe(false); expect(c.rounds[0].preview).toContain('unknown');
+    expect(contexts[1].messages.find(message => message.role === 'toolResult')).toMatchObject({ isError: true });
+  });
+
   it('工具轮 → 最终答复：事件、工具执行、OpenAI 形状历史都对', async () => {
     const { faux, agent, tool } = setup();
     faux.setResponses([
@@ -132,24 +229,178 @@ describe('PiCoreAgent — pi-agent-core loop 跑 pith 工具', () => {
     expect(history[2]).toMatchObject({ role: 'tool', tool_call_id: 'c1' });
   });
 
-  it('maxToolTurns 触顶后拒绝新工具调用（对齐 pith 的 maxSteps 语义）', async () => {
+  it('warns before the tool budget runs out while authorized operations can still finish', async () => {
+    const { faux, agent, tool } = setup({ maxToolTurns: 4 });
+    const seen: PiContext[] = [];
+    faux.setResponses([
+      ...['a', 'b', 'c'].map((collection, index) => (context: PiContext) => {
+        seen.push(context);
+        return fauxAssistantMessage([fauxToolCall('wiki_list', { collection }, { id: `c${index}` })], { stopReason: 'toolUse' });
+      }),
+      context => { seen.push(context); return fauxAssistantMessage([fauxText('finished')]); },
+      context => { seen.push(context); return fauxAssistantMessage([fauxText('new turn')]); },
+    ]);
+    expect(await agent.send('read three collections')).toBe('finished');
+    expect(seen[0].systemPrompt).not.toContain('即将达到上限');
+    for (const [index, context] of seen.slice(1).entries()) {
+      expect(context.systemPrompt).toContain(`还剩 ${3 - index} 轮`);
+      expect(context.systemPrompt?.match(/即将达到上限/g)).toHaveLength(1);
+      expect(context.tools?.map(tool => tool.name)).toEqual(['wiki_list']);
+    }
+    expect(tool.calls).toEqual(['a', 'b', 'c'].map(collection => ({ collection })));
+    expect(JSON.stringify(agent.exportHistory())).not.toContain('即将达到上限');
+    await agent.send('next');
+    expect(seen.at(-1)?.systemPrompt).not.toContain('即将达到上限');
+  });
+
+  it('maxToolTurns allows exactly one final request without tools, then recovers for the next user turn', async () => {
     const { faux, agent, tool } = setup({ maxToolTurns: 1 });
-    // 连续两轮都想调工具，第三轮才作答
+    const seen: PiContext[] = [];
     faux.setResponses([
       fauxAssistantMessage([fauxToolCall('wiki_list', { collection: 'a' }, { id: 'c1' })], { stopReason: 'toolUse' }),
-      fauxAssistantMessage([fauxToolCall('wiki_list', { collection: 'b' }, { id: 'c2' })], { stopReason: 'toolUse' }),
-      fauxAssistantMessage([fauxText('信息够了：a 里有 1 条。')]),
+      context => { seen.push(context); return fauxAssistantMessage([fauxText('a 里有 1 条。')]); },
+      context => { seen.push(context); return fauxAssistantMessage([fauxText('下一轮')]); },
     ]);
+    expect(await agent.send('查一下')).toBe('a 里有 1 条。');
+    expect(await agent.send('继续')).toBe('下一轮');
+    expect(tool.calls).toEqual([{ collection: 'a' }]);
+    expect(seen[0].tools).toEqual([]);
+    expect(seen[0].systemPrompt).toContain('不要再调用工具');
+    expect(seen[1].tools?.map(tool => tool.name)).toEqual(['wiki_list']);
+    expect(seen[1].systemPrompt).not.toContain('不要再调用工具');
+  });
 
+  it('stops a provider that ignores the final-answer instruction without another request or tool effect', async () => {
+    const { faux, agent, tool } = setup({ maxToolTurns: 1 });
+    faux.setResponses([
+      fauxAssistantMessage([fauxText('我查一下'), fauxToolCall('wiki_list', { collection: 'a' }, { id: 'c1' })], { stopReason: 'toolUse' }),
+      fauxAssistantMessage([fauxToolCall('wiki_list', { collection: 'b' }, { id: 'c2' })], { stopReason: 'toolUse' }),
+      fauxAssistantMessage([fauxText('不应发起第三次请求')]),
+    ]);
     const c = collect();
-    const answer = await agent.send('查两次', { events: c.events });
-
-    expect(answer).toBe('信息够了：a 里有 1 条。');
-    // 第一轮放行、第二轮被 beforeToolCall 阻断 → 真实执行只发生一次
+    const final = vi.fn();
+    await expect(agent.send('查两次', { events: { ...c.events,
+      onAssistantText: event => { if (event.final) final(event); } } })).rejects.toThrow(/上限.*未给出最终回答/);
+    expect(faux.state.callCount).toBe(2);
+    expect(final).not.toHaveBeenCalled();
     expect(tool.calls).toEqual([{ collection: 'a' }]);
     const blocked = c.rounds.filter((r) => !r.ok);
     expect(blocked).toHaveLength(1);
     expect(blocked[0].preview).toMatch(/上限|不要再调用/);
+  });
+
+  it.each(['error', 'empty'] as const)('does not mistake earlier tool narration for a final answer after %s', async kind => {
+    const { faux, agent } = setup();
+    faux.setResponses([
+      fauxAssistantMessage([fauxText('我查一下'), fauxToolCall('wiki_list', {}, { id: 'c1' })], { stopReason: 'toolUse' }),
+      kind === 'error' ? fauxAssistantMessage([], { stopReason: 'error', errorMessage: 'provider failed' }) : fauxAssistantMessage([]),
+      fauxAssistantMessage([fauxText('恢复成功')]),
+    ]);
+    const final = vi.fn();
+    await expect(agent.send('查询', { events: { onAssistantText: event => { if (event.final) final(event); } } }))
+      .rejects.toThrow(kind === 'error' ? 'provider failed' : '未返回最终回答');
+    expect(final).not.toHaveBeenCalled();
+    expect(await agent.send('再试一次')).toBe('恢复成功');
+  });
+
+  it('aborts a stalled model request at the configured timeout and permits a fresh retry', async () => {
+    const { faux, agent } = setup({ requestTimeoutMs: 250 });
+    let requestSignal: AbortSignal | undefined;
+    faux.setResponses([
+      fauxAssistantMessage([fauxText('我查一下'), fauxToolCall('wiki_list', {}, { id: 'c1' })], { stopReason: 'toolUse' }),
+      async (_context, options) => {
+        expect(options?.timeoutMs).toBe(250);
+        requestSignal = options?.signal;
+        await new Promise<void>(resolve => {
+          if (requestSignal?.aborted) resolve();
+          else requestSignal?.addEventListener('abort', () => resolve(), { once: true });
+        });
+        return fauxAssistantMessage([fauxText('迟到的内容')]);
+      },
+      fauxAssistantMessage([fauxText('再次请求成功')]),
+    ]);
+    const final = vi.fn();
+    await expect(agent.send('查询', { events: { onAssistantText: event => { if (event.final) final(event); } } }))
+      .rejects.toMatchObject({ name: 'TimeoutError' });
+    expect(requestSignal?.aborted).toBe(true);
+    expect(final).not.toHaveBeenCalled();
+    expect(await agent.send('重试')).toBe('再次请求成功');
+  });
+
+  it.each(['timeout', 'cancel'] as const)('closes a real partial HTTP stream on %s without reporting partial text as success', async reason => {
+    let requests = 0; let closed = false;
+    let authorization: string | undefined; let payload = '';
+    const server = http.createServer((request, response) => {
+      requests += 1; authorization = request.headers.authorization;
+      request.on('data', chunk => { payload += chunk; });
+      response.on('close', () => { closed = true; });
+      response.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      response.write(`data: ${JSON.stringify({ id: 'partial', object: 'chat.completion.chunk', created: 0, model: 'fixture',
+        choices: [{ index: 0, delta: { role: 'assistant', content: '尚未完成' }, finish_reason: null }] })}\n\n`);
+    });
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const address = server.address() as { port: number };
+      const { models, model } = await resolvePiModels({ baseURL: `http://127.0.0.1:${address.port}/v1`,
+        apiKey: 'provider-default-fixture', model: 'fixture' } as Config);
+      const agent = new PiCoreAgent({ models, model, systemPrompt: 'test', tools: [], requestTimeoutMs: 1500,
+        apiKey: 'explicit-chat-fixture', customEndpoint: true });
+      const controller = new AbortController(); const final = vi.fn(); let partial = '';
+      const run = agent.send('hello', { signal: controller.signal, events: { onAssistantText: event => {
+        if (event.final) final(event); else partial = event.text;
+      } } });
+      const failure = expect(run).rejects.toMatchObject({ name: reason === 'timeout' ? 'TimeoutError' : 'AbortError' });
+      await vi.waitFor(() => expect(partial).toContain('尚未完成'), { timeout: 1400 });
+      if (reason === 'cancel') controller.abort();
+      await failure;
+      await vi.waitFor(() => expect(closed).toBe(true));
+      expect(requests).toBe(1);
+      expect(authorization).toBe('Bearer explicit-chat-fixture');
+      for (const key of ['store', 'prompt_cache_key', 'prompt_cache_retention']) expect(JSON.parse(payload)).not.toHaveProperty(key);
+      expect(final).not.toHaveBeenCalled();
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
+  });
+
+  it('cancellation during a tool drains that tool, skips later tools and remains resumable', async () => {
+    const faux = fauxProvider(); const models = createModels(); models.setProvider(faux.provider);
+    const controller = new AbortController(); const calls: string[] = [];
+    let started!: () => void; const ready = new Promise<void>(resolve => { started = resolve; });
+    const agent = new PiCoreAgent({ models, model: faux.getModel() as never, systemPrompt: 'test',
+      requestTimeoutMs: 250, tools: [{ name: 'wait', description: 'wait', parameters: { type: 'object' },
+        execute: async (_args, signal) => {
+          calls.push('start'); started();
+          await new Promise<void>(resolve => signal?.addEventListener('abort', () => resolve(), { once: true }));
+          calls.push('drained'); signal?.throwIfAborted(); return {};
+        } }] });
+    faux.setResponses([
+      fauxAssistantMessage([fauxToolCall('wait', {}, { id: 'one' }), fauxToolCall('wait', {}, { id: 'two' })], { stopReason: 'toolUse' }),
+      fauxAssistantMessage([fauxText('恢复成功')]),
+    ]);
+    const run = agent.send('wait', { signal: controller.signal });
+    const failed = expect(run).rejects.toMatchObject({ name: 'AbortError' });
+    await ready;
+    // The completed request's timer must not cancel an approval/tool wait.
+    await new Promise(resolve => setTimeout(resolve, 350));
+    expect(calls).toEqual(['start']);
+    controller.abort(); await failed;
+    expect(calls).toEqual(['start', 'drained']);
+    expect(faux.state.callCount).toBe(1);
+    expect(await agent.send('继续')).toBe('恢复成功');
+  });
+
+  it('rejects concurrent sends before asynchronous tool discovery changes the active scope', async () => {
+    const faux = fauxProvider(); const models = createModels(); models.setProvider(faux.provider);
+    let release!: () => void;
+    const getTools = vi.fn(async () => { await new Promise<void>(resolve => { release = resolve; }); return []; });
+    const agent = new PiCoreAgent({ models, model: faux.getModel() as never, systemPrompt: 'test', tools: [], getTools });
+    faux.setResponses([fauxAssistantMessage([fauxText('ok')])]);
+    const run = agent.send('first');
+    await expect(agent.send('second')).rejects.toThrow('正在处理');
+    expect(getTools).toHaveBeenCalledTimes(1);
+    release(); expect(await run).toBe('ok');
   });
 
   it('安全层：出站只见占位符，UI 与落盘历史都是原文', async () => {
@@ -175,6 +426,57 @@ describe('PiCoreAgent — pi-agent-core loop 跑 pith 工具', () => {
     // 落盘历史也是原文（与 pith 现有语义一致：不出机器，但本地存原文）
     const history = agent.exportHistory() as Array<Record<string, unknown>>;
     expect(JSON.stringify(history)).toContain(PHONE);
+  });
+
+  it.each(['user', 'tool arguments'] as const)('propagates security blocks in %s and removes the blocked turn so the session can recover', async location => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pith-pi-block-'));
+    try {
+      const rules = path.join(root, 'security.json');
+      fs.writeFileSync(rules, JSON.stringify({ presets: { phone: 'block', idCard: 'off', bankCard: 'off', email: 'off', apiKey: 'off' }, rules: [] }));
+      const faux = fauxProvider(); const models = createModels(); models.setProvider(faux.provider);
+      const tool = wikiListTool();
+      const agent = new PiCoreAgent({ models, model: faux.getModel() as never, systemPrompt: 'test', tools: [tool.spec],
+        security: createSecurityHooks({ securityEnabled: true, securityRulesFiles: [rules] } as Config),
+        buildScopePreamble: () => 'scoped material' });
+      const old = [{ role: 'user', content: 'old' }, { role: 'assistant', content: 'kept' }];
+      agent.restoreHistory(old);
+      if (location === 'tool arguments') faux.appendResponses([
+        fauxAssistantMessage([fauxToolCall('wiki_list', { collection: PHONE }, { id: 'blocked-args' })], { stopReason: 'toolUse' }),
+      ]);
+      faux.appendResponses([fauxAssistantMessage([fauxText('safe follow-up')])]);
+      await expect(agent.send(location === 'user' ? PHONE : 'normal question',
+        { scope: { collections: ['work'], folders: [], entryIds: [] } })).rejects.toMatchObject({ name: 'SecurityBlockError' });
+      expect(faux.state.callCount).toBe(location === 'user' ? 0 : 1);
+      expect(agent.exportHistory()).toEqual(old);
+      expect(await agent.send('safe question')).toBe('safe follow-up');
+    } finally { fs.rmSync(root, { recursive: true, force: true }); }
+  });
+
+  it('keeps quoted secrets masked in structured history and restores valid JSON tool arguments locally', async () => {
+    const secret = 'confidential "quoted"\\path\nline';
+    const sanitizer = new Sanitizer([{ label: 'PRIVATE', action: 'mask', source: 'fixture',
+      pattern: new RegExp(secret.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g') }]);
+    const faux = fauxProvider(); const models = createModels(); models.setProvider(faux.provider);
+    const calls: unknown[] = [];
+    const agent = new PiCoreAgent({ models, model: faux.getModel() as never, systemPrompt: 'test', tools: [{
+      name: 'echo', description: 'echo', preserveArguments: true, parameters: { type: 'object' },
+      execute: async args => { calls.push(args); return { ok: true }; },
+    }], security: { maskText: text => sanitizer.sanitize(text).text, restoreText: text => sanitizer.restore(text).text,
+      createRestorer: () => createStreamRestorer(sanitizer) } });
+    faux.setResponses([
+      context => {
+        expect(JSON.stringify(context)).not.toContain('confidential');
+        expect(context.systemPrompt).toContain('copy them verbatim');
+        return fauxAssistantMessage([fauxToolCall('echo', { '[PRIVATE_1]': { value: '[PRIVATE_1]' } }, { id: 'quoted' })], { stopReason: 'toolUse' });
+      }, context => {
+        expect(JSON.stringify(context)).not.toContain('confidential');
+        return fauxAssistantMessage([fauxText('ok')]);
+      },
+    ]);
+    expect(await agent.send(secret)).toBe('ok');
+    expect(calls).toEqual([{ [secret]: { value: secret } }]);
+    const history = agent.exportHistory() as any[];
+    expect(JSON.parse(history.find(message => message.tool_calls)?.tool_calls[0].function.arguments)).toEqual({ [secret]: { value: secret } });
   });
 
   it('流式增量里被切断的占位符也能还原（spike 3 在这条链路上生效）', async () => {

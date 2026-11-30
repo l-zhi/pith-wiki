@@ -582,6 +582,7 @@ describe('wiki_query — 新增 references / total_entries_in_library 字段', (
     expect(r.references).toHaveLength(1);
     expect(r.references[0]).toEqual({
       id: 'agent',
+      wikiPath: 'tech/agent.md',
       title: 'Agent design',
       collection: 'tech',
       source: { type: 'file', value: '/abs/agent.md' },

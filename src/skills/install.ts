@@ -3,15 +3,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { ensureSkillsDir, type Config } from '../config.js';
-import { loadSkill } from './index.js';
+import { discoverSkillRegistry, loadSkill } from './index.js';
 import { resolveBundledSkill } from './bundled.js';
-import type { Skill, SkillRequirement } from './types.js';
+import { SKILL_NAME_RE, type Skill, type SkillRequirement } from './types.js';
 import { resolveExecutable } from '../runtime/commandEnvironment.js';
 
 /**
  * Skill 安装/卸载的核心逻辑 —— 纯逻辑,返回结构化结果或抛错,不碰 console /
- * process.exitCode。CLI 子命令(skillCommands.ts)与 REPL(/skill add|remove)
- * 共用同一份实现,各自负责自己的输出层。
+ * process.exitCode。桌面宿主复用本实现，界面与协议不直接操作技能文件。
  */
 
 /**
@@ -159,18 +158,14 @@ export interface RemoveResult {
 }
 
 /**
- * 按 name 卸载已安装 skill(删目录)。在 skillDirs 里逐个找;找不到返回 null。
- * 只删落在某个 skillDir 直接子目录的 skill —— 防止 name 含路径片段时越界删除。
+ * 按 name 卸载当前生效的 skill；与注册表一致，后面的目录优先。
+ * 其他目录中的同名版本保留，重建注册表后可能重新生效。
+ * 只删发现器认可的 skillDir 直接子目录，不把声明名称当作文件路径。
  */
 export function removeSkillByName(name: string, config: Config): RemoveResult | null {
-  for (const root of config.skillDirs) {
-    const dir = path.join(root, name);
-    // path.join 会归一化 `../`，确保结果仍是 root 的直接子目录
-    if (path.dirname(dir) !== path.resolve(root)) continue;
-    if (fs.existsSync(path.join(dir, 'SKILL.md'))) {
-      fs.rmSync(dir, { recursive: true, force: true });
-      return { name, dir };
-    }
-  }
-  return null;
+  if (!SKILL_NAME_RE.test(name)) return null;
+  const skill = discoverSkillRegistry(config).get(name);
+  if (!skill) return null;
+  fs.rmSync(skill.dir, { recursive: true, force: true });
+  return { name, dir: skill.dir };
 }

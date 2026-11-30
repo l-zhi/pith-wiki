@@ -1,4 +1,6 @@
 import React from 'react';
+import { RecoveryView } from './views/RecoveryView';
+import { GlobalLibrarySearch } from './views/LibrarySearch';
 import { Sidebar } from './views/Sidebar';
 import { MiddleColumn } from './views/MiddleColumn';
 import { ChatPane } from './views/ChatPane';
@@ -6,8 +8,9 @@ import { EntryReader } from './views/EntryReader';
 import { Inbox } from './views/Inbox';
 import { Dashboard } from './views/Dashboard';
 import { Settings } from './views/Settings';
+import { Updates } from './views/Updates';
 import { GraphView } from './views/GraphView';
-import { Skills } from './views/Skills';
+import { Integrations } from './views/Integrations';
 import { Schedule } from './views/Schedule';
 import { Onboarding } from './views/Onboarding';
 import { ErrorBoundary } from './ErrorBoundary';
@@ -19,6 +22,7 @@ export function App() {
   const nav = useStore((s) => s.nav);
   const theme = useStore((s) => s.theme);
   const boot = useStore((s) => s.boot);
+  const onboardingDismissed = useStore((s) => s.onboardingDismissed);
   const notices = useStore((s) => s.notices);
   const dismissNotice = useStore((s) => s.dismissNotice);
   const dismissAllNotices = useStore((s) => s.dismissAllNotices);
@@ -47,6 +51,7 @@ export function App() {
   // 队列状态由 Engine 的 queue.update 事件推送（见 store.handleEvent）；
   // 这里只留一个低频兜底轮询，覆盖事件丢失/Engine 重启的缝隙。
   React.useEffect(() => {
+    if (window.pith.recoveryWindow) return;
     const t = setInterval(() => {
       void refreshQueue();
       // collection 计数兜底刷新：捕捉 write_file 等绕过队列的直接写盘（如定时任务写 output）
@@ -54,6 +59,8 @@ export function App() {
     }, 30000);
     return () => clearInterval(t);
   }, [refreshQueue, refreshCollections]);
+
+  if (window.pith.recoveryWindow) return <ErrorBoundary><RecoveryView /></ErrorBoundary>;
 
   return (
     <ErrorBoundary>
@@ -67,11 +74,13 @@ export function App() {
         {nav === 'dashboard' && <Dashboard />}
         {nav === 'settings' && <Settings />}
         {nav === 'graph' && <GraphView />}
-        {nav === 'skills' && <Skills />}
+        {nav === 'skills' && <Integrations />}
         {nav === 'schedule' && <Schedule />}
       </main>
 
-      {boot?.needsOnboarding && <Onboarding />}
+      <GlobalLibrarySearch />
+      {boot?.needsOnboarding && !onboardingDismissed && <Onboarding />}
+      <Updates installation />
 
       {/* engine notices → 右下角 toast；超过三条时默认折叠，可展开或批量关闭。 */}
       <NoticeCenter

@@ -4,7 +4,7 @@
  * 通过 stub 一个假的 HydrationService，避免任何真实 LLM 调用。
  *
  * 关注外部行为：
- *   - 去重（path 匹配 + --force 覆盖）
+ *   - 去重（path 匹配 + --force 生成独立新版）
  *   - id 冲突自动追加 -2 / -3 后缀
  *   - 429 指数退避重试 ≤ 3 次
  *   - 非 429 错误立即失败
@@ -183,7 +183,7 @@ describe('runBatch — 去重', () => {
     expect(r.results[0].id).toBe('existing');
   });
 
-  it('--force=true 时即使已存在也重新 hydrate 并覆盖', async () => {
+  it('--force=true 显式生成独立新版，保留旧 Wiki', async () => {
     const file = makeFile('existing.md');
     library.put({
       id: 'existing',
@@ -213,8 +213,10 @@ describe('runBatch — 去重', () => {
     expect(r.ok).toBe(1);
     expect(r.skipped).toBe(0);
     expect(calls).toHaveLength(1); // hydrator 被调了一次
-    // 落盘后的 entry 是新版本（title 变了）
-    expect(library.get('existing')!.title).toBe('existing');
+    expect(library.get('existing')!.title).toBe('old version');
+    expect(library.get('existing')!.content).toBe('原始内容');
+    expect(r.results[0].id).toBe('existing-2');
+    expect(library.get('existing-2')!.title).toBe('existing');
   });
 
   it('v0.1 时代相对路径 source.value 也能匹配（兼容性）', async () => {

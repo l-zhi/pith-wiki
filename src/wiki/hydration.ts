@@ -1,9 +1,14 @@
+import { initialTags } from './tags.js';
 import type { ChatClient } from '../llm/transport.js';
+import { noTelemetry, type Telemetry } from '../telemetry.js';
+import { requireApiKey, resolveHydrationConfig, type Config } from '../config.js';
+import { createClient, type CreateClientOptions } from '../llm/client.js';
 import { z } from 'zod';
 import { Entry, HydrationOutputSchema, Source } from './types.js';
 import type { LibraryService } from './library.js';
 import { topNByQuery } from './scoring.js';
 import { deriveIdFromFilename } from './idDerive.js';
+import { SourceAccessDeniedError } from './sourceAccess.js';
 
 /**
  * 候选链接预筛的 top-N。原本是把当前 collection 全集喂给 LLM，几百个 entry 就
@@ -12,6 +17,32 @@ import { deriveIdFromFilename } from './idDerive.js';
  * 同时控制 token 在几 K 内。
  */
 const TOP_N_LINK_CANDIDATES = 12;
+
+/** One route for queue, digest and wiki_ingest. Invalid credentials only block generation. */
+export function createHydrationService(
+  config: Config,
+  library: LibraryService,
+  options: Omit<CreateClientOptions, 'purpose'> & { telemetry?: Telemetry } = {},
+): HydrationService {
+  const { telemetry = noTelemetry, ...clientOptions } = options;
+  let resolved = config;
+  let routeError: unknown;
+  try { resolved = resolveHydrationConfig(config); }
+  catch (error) { routeError = error; }
+  let client: ChatClient | undefined;
+  const lazyClient: ChatClient = { chat: { completions: { create: async (body, requestOptions) => {
+    if (routeError) throw routeError;
+    requireApiKey(resolved);
+    client ??= createClient(resolved, { ...clientOptions, purpose: 'hydration' });
+    const span = telemetry.start('model.request', { model: resolved.model });
+    try {
+      const result = await span.within(() => client!.chat.completions.create(body, requestOptions));
+      span.end('ok', { inputTokens: result.usage?.prompt_tokens, outputTokens: result.usage?.completion_tokens });
+      return result;
+    } catch (error) { span.end(requestOptions?.signal?.aborted ? 'cancelled' : 'error'); throw error; }
+  } } } };
+  return new HydrationService(lazyClient, resolved.model, library, resolved.supportsJsonMode);
+}
 
 /**
  * 触发"先 plan 再 write"两遍生成的字符阈值。
@@ -259,6 +290,9 @@ export function systemPromptFor(input: HydrateInput): string {
 }
 
 export interface HydrateInput {
+  signal?: AbortSignal;
+  /** Recheck the host-owned input (e.g. a conversation) across model requests. */
+  assertCurrent?: () => void;
   rawContent: string;
   source: Source;
   collectionId: string;
@@ -429,7 +463,8 @@ export class HydrationService {
    * 只试一次；修复轮的任何失败（请求错误 / 修完仍不合法）都回抛**原始**
    * HydrationJsonError——raw 是排错的第一现场，比修复轮的二手错误有价值。
    */
-  private async repairJsonViaModel(raw: string, original: HydrationJsonError): Promise<unknown> {
+  private async repairJsonViaModel(raw: string, original: HydrationJsonError, signal?: AbortSignal, assertCurrent = () => {}): Promise<unknown> {
+    assertCurrent();
     try {
       const completion = await this.client.chat.completions.create({
         model: this.model,
@@ -445,16 +480,23 @@ export class HydrationService {
           },
           { role: 'user', content: raw },
         ],
-      });
+      }, { signal });
+      signal?.throwIfAborted();
+      assertCurrent();
       const fixed = completion.choices[0]?.message?.content;
       if (!fixed) throw original;
       return extractJson(fixed);
     } catch {
+      signal?.throwIfAborted();
+      assertCurrent();
       throw original;
     }
   }
 
   async hydrate(input: HydrateInput): Promise<Entry> {
+    input.signal?.throwIfAborted();
+    input.assertCurrent?.();
+    this.library.assertReadableSource(input.source);
     // ── 输入清洗（剥 data:URI 图片 + 超长截断）────────────────────────────────
     // 挡住两类"整批倒下"：内嵌 base64 图片 / 巨型对话记录触发 provider 400。
     // 清洗后的文本贯穿 scoring / plan / write，保持一致。
@@ -466,7 +508,7 @@ export class HydrationService {
     //   2. autoLink=true 时 library.list 实时取（单文件场景）
     //   3. 都没有 → null（不注入候选）
     const candidatePool: Entry[] | null = input.linkCandidates
-      ? input.linkCandidates
+      ? this.library.readableEntries(input.linkCandidates)
       : input.autoLink
         ? this.library.list(input.collectionId)
         : null;
@@ -479,9 +521,6 @@ export class HydrationService {
       candidatePool && candidatePool.length > TOP_N_LINK_CANDIDATES
         ? topNByQuery(this.scoringProbe(src), candidatePool, TOP_N_LINK_CANDIDATES)
         : candidatePool;
-    const candidates = filteredCandidates
-      ? filteredCandidates.map((e) => `- ${e.id}: ${e.title} — ${e.summary}`).join('\n')
-      : '';
 
     // ── plan pass（仅长文档 + document 模式）──────────────────────────────
     // conversation 模式靠 Q/A 轮次天然分段，再 plan 就多余且会扭曲问题视角，跳过。
@@ -491,6 +530,21 @@ export class HydrationService {
       plan = await this.runPlan(src);
     }
 
+    input.signal?.throwIfAborted();
+    this.library.assertReadableSource(input.source);
+    // Planning does not receive link candidates. Refresh them after that await
+    // so a snapshot captured by the worker cannot leak a newly restricted Wiki.
+    const sentCandidates = this.library.readableEntries(filteredCandidates ?? []);
+    const candidates = sentCandidates.map(e => `- ${e.id}: ${e.title} — ${e.summary}`).join('\n');
+    const assertCurrent = () => {
+      input.signal?.throwIfAborted();
+      input.assertCurrent?.();
+      this.library.assertReadableSource(input.source);
+      // Once sent, a candidate may have influenced the result. Do not publish or
+      // repair that response when any of those inputs has since been revoked.
+      if (this.library.readableEntries(sentCandidates).length !== sentCandidates.length) throw new SourceAccessDeniedError();
+    };
+
     // ── write pass ───────────────────────────────────────────────────────
     const filenameLine = input.filenameHint ? `Filename: ${input.filenameHint}\n\n` : '';
     const planBlock = plan ? this.formatPlanBlock(plan) : '';
@@ -498,6 +552,7 @@ export class HydrationService {
     const userMessage = `${filenameLine}${planBlock}${linksBlock}Raw input:\n---\n${rawContent}\n---`;
 
     const systemPrompt = systemPromptFor(src);
+    assertCurrent();
     const completion = await this.client.chat.completions.create({
       model: this.model,
       ...this.jsonModeArg,
@@ -505,8 +560,9 @@ export class HydrationService {
         { role: 'system', content: systemPrompt },
         { role: 'user', content: userMessage },
       ],
-    });
+    }, { signal: input.signal });
 
+    assertCurrent();
     const text = completion.choices[0]?.message?.content;
     if (!text) throw new Error('Hydration LLM returned no content');
 
@@ -521,7 +577,7 @@ export class HydrationService {
       parsed = extractJson(text);
     } catch (err) {
       if (!(err instanceof HydrationJsonError)) throw err;
-      parsed = await this.repairJsonViaModel(text, err);
+      parsed = await this.repairJsonViaModel(text, err, input.signal, assertCurrent);
     }
 
     // id 自愈：模型偶尔会照抄文件名输出形如 "华硕Zenbo72p_07" 的 id —— 下划线、
@@ -570,6 +626,7 @@ export class HydrationService {
       title: out.title,
       summary: out.summary,
       tags: out.tags,
+      pithTags: initialTags(out.tags, 'suggested'),
       links: out.links,
       content: out.content,
       source: input.source,
@@ -609,8 +666,9 @@ export class HydrationService {
           { role: 'system', content: PLAN_SYSTEM_PROMPT },
           { role: 'user', content: userMessage },
         ],
-      });
-      const text = completion.choices[0]?.message?.content;
+      }, { signal: input.signal });
+      input.signal?.throwIfAborted();
+    const text = completion.choices[0]?.message?.content;
       if (!text) return null;
       // plan 阶段也用 extractJson：MiniMax 之类不严格 JSON mode 的 provider 同样
       // 倾向于把 plan 包在 markdown fence 里。失败仍静默回退到无 plan 模式。

@@ -6,7 +6,7 @@ import type { Converter } from '../types.js';
  *
  * 实现要点：
  *   - pdf-parse 的 `data` 接受 TypedArray —— 我们把 Buffer 转成 Uint8Array 喂进去
- *   - 提取每页 text，用空行连起来；最终内容 = 全文档文本（hydrator 自己再压缩）
+ *   - v2 按物理页顺序保留空页，以 form-feed 分页；原文中的 form-feed 规范成换行
  *   - meta.pages 记录页数；invalid PDF 会让 pdf-parse 抛错，processJob 当失败处理
  *   - 显式调用 `destroy()` 释放底层 worker 句柄，避免 Node 进程因 pdfjs 残留 keep-alive
  *
@@ -16,19 +16,23 @@ import type { Converter } from '../types.js';
  */
 export const pdfParseConverter: Converter = {
   name: 'pdf-parse',
-  version: '1',
+  version: '2',
   priority: 0,
   extensions: ['.pdf'],
-  async convert({ bytes }) {
+  async convert({ bytes }, { signal }) {
+    signal?.throwIfAborted();
     // 转成 Uint8Array：pdfjs 内部会把数据 transfer 到 worker，传共享 Buffer
     // 可能在某些版本 Node 引发问题
     const data = new Uint8Array(bytes);
     const parser = new PDFParse({ data });
     try {
       const text = await parser.getText();
-      // 多页之间补换行，让 hydrator 看到清晰的页边界
-      const pageTexts = text.pages.map((p) => p.text).filter((t) => t && t.trim().length > 0);
-      const content = pageTexts.length > 0 ? pageTexts.join('\n\n') : (text.text ?? '');
+      signal?.throwIfAborted();
+      // Never infer page numbers from concatenated text or discard blank pages.
+      if (!Number.isSafeInteger(text.total) || text.total < 1 || text.pages.length !== text.total
+        || text.pages.some((page, index) => page.num !== index + 1 || typeof page.text !== 'string'))
+        throw new Error('PDF page extraction is incomplete; no paginated source was saved.');
+      const content = text.pages.map(page => page.text.replace(/\f/g, '\n')).join('\n\f\n');
       return {
         content,
         meta: {
@@ -36,9 +40,7 @@ export const pdfParseConverter: Converter = {
         },
       };
     } finally {
-      // 不 await：destroy 内部用 worker.terminate 之类的异步流程，但
-      // 即使没结束也不影响主流程的正确性（worker 进程会被自然回收）
-      void parser.destroy();
+      await parser.destroy();
     }
   },
 };

@@ -2,19 +2,72 @@
  * Electron main —— 哑壳（ADR-0006）：窗口管理 + spawn Engine + envelope 转发。
  * 不解析任何 EngineBridge payload；renderer ↔ Engine 的消息原样穿透。
  */
-import { app, BrowserWindow, dialog, ipcMain, shell, utilityProcess, type UtilityProcess } from 'electron';
+import { app, autoUpdater as nativeUpdater, BrowserWindow, dialog, ipcMain, Notification, shell, utilityProcess, type UtilityProcess } from 'electron';
+import { TaskNotifications } from './taskNotifications.js';
+import { RecoveryWindow } from './recoveryWindow.js';
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { showFolderContextMenu } from './folderContextMenu.js';
+import { openSourceWith } from './openSourceWith.js';
+import { shutdownEngine } from './engineShutdown.js';
+import { isBridgeMessage } from '../shared/protocol.js';
+import { AppUpdates } from './appUpdates.js';
+import type { AppUpdateAction } from '../shared/updates.js';
+import { installUpdate, UpdateInstallError } from './installUpdate.js';
+import { validateMarkdownExport, writeMarkdownExport, validateFileExport, writeFileExport, validateOutputReference, requestOutputExport, prepareOutputExport } from './exportMarkdown.js';
+import type { MarkdownExportResult } from '../shared/export.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+// Keep the existing browser storage location when changing the display name.
+// The OS/Dock name is supplied separately by the native application bundle.
+const userDataPath = app.getPath('userData');
+app.setName('Pith');
+app.setPath('userData', userDataPath);
 
 let win: BrowserWindow | null = null;
 let engine: UtilityProcess | null = null;
 /** 退出流程标记：置位后不再向 renderer 转发、不再自动重启 Engine（避免 kill 后的 exit 触发重启/向已销毁窗口 send）。 */
 let isQuitting = false;
+let quitAllowed = false;
+let quitPromise: Promise<void> | null = null;
+const recentRestarts: number[] = [];
+let updates: AppUpdates | null = null;
+let updateOwnsEngine = false;
+let recovery: RecoveryWindow | null = null;
+let openingRecovery = false;
+let exporting = false;
+let choosingSourceApp = false;
+let exportCancelled = false;
+let exportWrite: Promise<MarkdownExportResult> | null = null;
+const taskNotifications = new TaskNotifications({
+  create: options => new Notification(options), supported: () => Notification.isSupported(),
+  focused: () => Boolean(win && !win.isDestroyed() && win.isFocused()), chinese: () => app.getLocale().startsWith('zh'),
+  openDashboard: () => {
+    if (isQuitting || !win || win.isDestroyed()) return;
+    if (win.isMinimized()) win.restore(); win.show(); win.focus();
+    sendToRenderer({ t: 'evt', evt: { kind: 'app.showDashboard' } });
+  },
+  failed: () => sendToRenderer({ t: 'evt', evt: { kind: 'engine.notice', level: 'warning', text: '系统提醒未能显示，请在仪表盘查看已完成任务。' } }),
+});
+
+// The installed application owns one desktop host. Keep development launches
+// independent: they use the separate development data directory by default.
+const ownsInstance = !app.isPackaged || app.requestSingleInstanceLock();
+if (!ownsInstance) {
+  quitAllowed = true;
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (isQuitting || !win || win.isDestroyed()) return;
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+  });
+}
 
 /** 安全地把 envelope 发给 renderer：窗口/webContents 已销毁时静默丢弃（退出竞态下 send 会抛 "Object has been destroyed"）。 */
 function sendToRenderer(msg: unknown): void {
@@ -53,32 +106,51 @@ function spawnEngine(): void {
   // 用户显式设置的 PITH_WIKI_HOME 永远优先。
   const isDev = Boolean(process.env.ELECTRON_RENDERER_URL);
   const env: Record<string, string> = { ...process.env } as Record<string, string>;
+  delete env.PITH_WIKI_RECOVERY_COPY; // Recovery is owned by its separate window.
+  // App-owned executable path; never resolve an OCR command from a user skill or PATH.
+  if (process.platform === 'darwin') env.PITH_IMAGE_TEXT_HELPER = app.isPackaged
+    ? path.join(process.resourcesPath, 'native/image-text') : path.resolve(__dirname, '../../.cache/native/image-text');
+  else delete env.PITH_IMAGE_TEXT_HELPER;
   if (isDev && !env.PITH_WIKI_HOME) {
     env.PITH_WIKI_HOME = path.join(os.homedir(), '.pith-wiki-dev');
   }
-  engine = utilityProcess.fork(path.join(__dirname, 'engine.js'), [], {
+  const child = utilityProcess.fork(path.join(__dirname, 'engine.js'), [], {
     serviceName: 'pith-engine',
     stdio: 'inherit',
     env,
   });
-  engine.on('message', (msg: unknown) => {
-    if (isQuitting) return;
+  engine = child;
+  child.on('message', (msg: unknown) => {
+    if (isQuitting || engine !== child) return;
+    if (isBridgeMessage(msg) && msg.t === 'evt' && msg.evt.kind === 'tasks.completed')
+      taskNotifications.show(msg.evt.count, msg.evt.sound);
+    if (isBridgeMessage(msg) && msg.t === 'res' && (msg.clientId?.startsWith('main-update-') || msg.clientId?.startsWith('main-export-'))) return;
     sendToRenderer(msg);
   });
-  engine.on('exit', (code) => {
+  child.on('exit', (code) => {
+    if (engine !== child) return;
+    engine = null;
     // 退出流程里 Engine 被 kill 属正常收尾——别通知、更别重启（否则退出时又拉起一个 Engine）。
     if (isQuitting) return;
-    // Engine 崩溃 = 所有会话中断（恢复靠 JSONL）。通知 UI 并自动拉起一次。
+    // Reject pending requests immediately; the new host never replays them.
+    sendToRenderer({ t: 'evt', evt: { kind: 'engine.disconnected', reason: `engine exited (code=${code}); unfinished operations require review` } });
+    // A preparation/install failure is not permission to start a writer while
+    // native staging or a held backup may still be in flight.
+    if (updateOwnsEngine) { updates?.engineLost(); return; }
+    const now = Date.now();
+    while (recentRestarts.length && recentRestarts[0] < now - 60_000) recentRestarts.shift();
+    const restart = recentRestarts.length < 3;
     sendToRenderer({
       t: 'evt',
-      evt: { kind: 'engine.notice', level: 'error', text: `engine exited (code=${code}), restarting…` },
+      evt: { kind: 'engine.notice', level: 'error', text: restart ? `engine exited (code=${code}), restarting…` : `engine repeatedly failed to start; reopen the app after checking its configuration` },
     });
-    if (!app.isPackaged || code !== 0) spawnEngine();
+    if (restart) { recentRestarts.push(now); spawnEngine(); }
   });
 }
 
 function createWindow(): void {
   win = new BrowserWindow({
+    title: 'Pith',
     width: 1280,
     height: 820,
     minWidth: 980,
@@ -103,6 +175,7 @@ function createWindow(): void {
 
   win.on('closed', () => {
     win = null; // 释放引用，避免退出竞态下向已销毁窗口 send
+    void recovery?.close();
   });
 
   if (process.env.ELECTRON_RENDERER_URL) {
@@ -113,6 +186,51 @@ function createWindow(): void {
 }
 
 app.whenReady().then(() => {
+  if (!ownsInstance || isQuitting) return;
+  // Only signed-release packaging opts in. Development and ordinary unsigned
+  // builds never query a feed or download another application's installer.
+  let release = false;
+  try { release = JSON.parse(fs.readFileSync(path.join(app.getAppPath(), 'package.json'), 'utf8')).pithReleaseChannel === 'stable'; } catch { /* Unsupported build. */ }
+  updates = new AppUpdates({ version: app.getVersion(),
+    unavailableReason: !app.isPackaged ? 'development' : process.platform !== 'darwin' ? 'platform' : !release ? 'unsigned_build' : undefined,
+    load: async () => {
+      const sdk = await import('electron-updater');
+      // electron-updater is CommonJS; use its documented ESM default export.
+      const { autoUpdater, CancellationToken } = sdk.default;
+      return { updater: autoUpdater, cancellation: () => new CancellationToken() };
+    },
+    changed: state => {
+      if (!isQuitting && win && !win.isDestroyed() && !win.webContents.isDestroyed()) win.webContents.send('updates.changed', state);
+    },
+    install: async options => {
+      if (isQuitting || !engine) throw new UpdateInstallError(false);
+      const child = engine;
+      const backupRoot = path.join(app.getPath('userData'), 'upgrade-backups');
+      fs.mkdirSync(backupRoot, { recursive: true, mode: 0o700 });
+      updateOwnsEngine = true;
+      try {
+        const result = await installUpdate({ ...options, child, native: nativeUpdater,
+          destination: path.join(backupRoot, `${options.version}-${randomUUID()}`),
+          beforeQuit: () => { quitAllowed = true; },
+        });
+        if (result !== 'installing') updateOwnsEngine = false;
+        return result;
+      } catch (error) {
+        quitAllowed = false;
+        if (!(error instanceof UpdateInstallError) || !error.recoveryRequired) updateOwnsEngine = false;
+        throw error;
+      }
+    },
+    quit: () => app.quit(),
+  });
+  ipcMain.handle('updates.action', (event, action: unknown) => {
+    if (!win || event.sender !== win.webContents || event.senderFrame !== win.webContents.mainFrame || isQuitting)
+      throw new Error('Update request is unavailable');
+    if (typeof action !== 'string' || !['status', 'check', 'download', 'cancel', 'install', 'exit'].includes(action)) throw new Error('Invalid update action');
+    if (action === 'install' && recovery) throw new Error('请先关闭副本核对窗口。');
+    if (action === 'install' && exporting) throw new Error('请先完成或取消文件导出。');
+    return updates!.action(action as AppUpdateAction);
+  });
   // dock 图标（macOS，未打包时必须运行时设置）
   iconPath = resolveIconPath();
   if (iconPath && process.platform === 'darwin') {
@@ -122,12 +240,37 @@ app.whenReady().then(() => {
       /* 图标设置失败不影响启动 */
     }
   }
-  ipcMain.on('bridge', (_event, msg: unknown) => {
-    engine?.postMessage(msg);
+  const mainFrame = (event: { sender: Electron.WebContents; senderFrame: Electron.WebFrameMain | null }) =>
+    !!win && !win.isDestroyed() && event.sender === win.webContents && event.senderFrame === win.webContents.mainFrame && !isQuitting;
+  ipcMain.handle('recovery.open', async (event, directory: unknown) => {
+    if (!mainFrame(event) || updateOwnsEngine || openingRecovery || typeof directory !== 'string') throw new Error('当前无法打开副本窗口。');
+    if (recovery) { recovery.focus(); throw new Error('请先关闭当前副本窗口，再选择另一个副本。'); }
+    openingRecovery = true;
+    try {
+      const reader = new RecoveryWindow(directory, { engine: path.join(__dirname, 'engine.js'), preload: path.join(__dirname, '../preload/index.mjs'),
+        renderer: path.join(__dirname, '../renderer/index.html'), devUrl: process.env.ELECTRON_RENDERER_URL }, () => { if (recovery === reader) recovery = null; });
+      recovery = reader; await reader.open(); return { ok: true };
+    } finally { openingRecovery = false; }
+  });
+  ipcMain.on('bridge', (event, msg: unknown) => {
+    if (!isBridgeMessage(msg) || msg.t !== 'req') return;
+    if (recovery?.owns(event)) { recovery.forward(msg); return; }
+    if (!mainFrame(event)) return;
+    // Lifecycle receipts belong to main; renderer requests cannot freeze/resume
+    // the host or impersonate the upgrade owner's operation.
+    const unavailable = isQuitting || updateOwnsEngine || !engine || msg.clientId?.startsWith('main-') ||
+      ['app.shutdown', 'app.prepareUpdate', 'app.resumeUpdate', 'app.updateStatus', 'library.outputExportSource'].includes(msg.req.kind);
+    try {
+      if (unavailable) throw new Error('engine is unavailable');
+      engine!.postMessage(msg);
+    } catch (error) {
+      sendToRenderer({ t: 'res', id: msg.id, clientId: msg.clientId, ok: false, error: (error as Error).message });
+    }
   });
   // Reader「查看源文件」：URL 交给浏览器，本地路径用系统默认应用打开。
   // shell 是 main-only API（Engine 是纯 Node utilityProcess 拿不到），所以走独立 IPC。
-  ipcMain.handle('os.openSource', async (_event, target: unknown) => {
+  ipcMain.handle('os.openSource', async (event, target: unknown) => {
+    if (!mainFrame(event)) return { ok: false, error: '副本窗口不能打开外部文件或网页。' };
     if (typeof target !== 'string' || !target.trim()) return { ok: false, error: 'empty target' };
     if (/^https?:\/\//i.test(target)) {
       await shell.openExternal(target);
@@ -136,18 +279,82 @@ app.whenReady().then(() => {
     const err = await shell.openPath(target);
     return err ? { ok: false, error: err } : { ok: true };
   });
+  ipcMain.handle('os.openSourceWith', async (event, target: unknown) => {
+    const owner = win;
+    if (!mainFrame(event) || !owner || updateOwnsEngine) return { ok: false, error: '当前窗口不能打开外部文件。' };
+    if (choosingSourceApp) return { ok: false, error: '请先完成或取消应用选择。' };
+    choosingSourceApp = true;
+    try {
+      return await openSourceWith(owner, target, () => win === owner && mainFrame(event) && !updateOwnsEngine);
+    } finally { choosingSourceApp = false; }
+  });
   // 「在 Finder 显示」：把文件在系统文件管理器里定位高亮（区别于 openSource 的直接打开）。
-  ipcMain.handle('os.revealSource', (_event, target: unknown) => {
+  ipcMain.handle('os.revealSource', (event, target: unknown) => {
+    if (!mainFrame(event)) return { ok: false, error: '副本窗口不能打开外部位置。' };
     if (typeof target !== 'string' || !target.trim()) return { ok: false, error: 'empty target' };
     shell.showItemInFolder(target);
     return { ok: true };
   });
-  ipcMain.handle('os.folderContextMenu', showFolderContextMenu);
+  ipcMain.handle('os.folderContextMenu', (event, targets, language) => mainFrame(event)
+    ? showFolderContextMenu(event, targets, language) : { ok: false, error: '副本窗口不能打开外部位置。' });
+  ipcMain.handle('os.cancelExport', event => { if (mainFrame(event)) exportCancelled = true; });
+  for (const binary of [false, true]) ipcMain.handle(binary ? 'os.exportFile' : 'os.exportMarkdown', async (event, input: unknown): Promise<MarkdownExportResult> => {
+    const owner = win;
+    if (!owner || owner.isDestroyed() || event.sender !== owner.webContents || event.senderFrame !== owner.webContents.mainFrame
+      || isQuitting || updateOwnsEngine) return { status: 'error', message: '当前无法导出，请稍后重试。' };
+    if (exporting) return { status: 'error', message: '请先完成或取消当前导出。' };
+    exporting = true; exportCancelled = false;
+    const active = () => !exportCancelled && !isQuitting && !updateOwnsEngine && win === owner && !owner.isDestroyed();
+    try {
+      if (binary && input && typeof input === 'object' && 'wikiPath' in input) {
+        const reference = validateOutputReference(input), child = engine;
+        if (!child) throw new Error('引擎不可用，请稍后重试。');
+        const live = () => active() && engine === child;
+        exportWrite = (async () => {
+          const source = await requestOutputExport(child, reference);
+          const snapshot = await prepareOutputExport(source, live);
+          try {
+            if (!live()) return { status: 'cancelled' } as const;
+            const extension = path.extname(snapshot.fileName).slice(1);
+            const result = await dialog.showSaveDialog(owner, { title: '导出输出文件副本', defaultPath: snapshot.fileName,
+              buttonLabel: '导出', filters: extension ? [{ name: extension.toUpperCase(), extensions: [extension] }] : undefined, properties: ['createDirectory'] });
+            if (result.canceled || !result.filePath || !live()) return { status: 'cancelled' } as const;
+            return await snapshot.save(result.filePath);
+          } finally { await snapshot.dispose(); }
+        })();
+        return await exportWrite;
+      }
+      let fileName: string, save: (target: string, active: () => boolean) => Promise<MarkdownExportResult>;
+      if (binary) {
+        const value = validateFileExport(input); fileName = value.fileName;
+        save = (target, active) => writeFileExport(value, target, active);
+      } else {
+        const value = validateMarkdownExport(input); fileName = value.fileName;
+        save = (target, active) => writeMarkdownExport(value, target, active);
+      }
+      const extension = path.extname(fileName).slice(1);
+      const result = await dialog.showSaveDialog(owner, { title: binary ? '导出输出文件副本' : '导出 Markdown 副本', defaultPath: fileName,
+        buttonLabel: '导出', filters: extension ? [{ name: extension.toUpperCase(), extensions: [extension] }] : undefined, properties: ['createDirectory'] });
+      if (result.canceled || !result.filePath || !active()) return { status: 'cancelled' };
+      exportWrite = save(result.filePath, active);
+      return await exportWrite;
+    } catch (error) { return !active() ? { status: 'cancelled' } : { status: 'error', message: (error as Error).message || '文件未能导出，请重新选择保存位置。' }; }
+    finally { exportWrite = null; exporting = false; }
+  });
   // 设置界面「添加 watch 目录」：系统文件夹选择器（dialog 是 main-only API）。
-  ipcMain.handle('os.pickFolder', async () => {
-    if (!win) return null;
+  ipcMain.handle('os.pickSourceFile', async event => {
+    const owner = win;
+    if (!owner || owner.isDestroyed() || isQuitting || updateOwnsEngine ||
+      event.sender !== owner.webContents || event.senderFrame !== owner.webContents.mainFrame) return null;
+    const result = await dialog.showOpenDialog(owner, { title: '选择原文的新位置', properties: ['openFile'] });
+    if (isQuitting || updateOwnsEngine || win !== owner || owner.isDestroyed() || result.canceled) return null;
+    return result.filePaths[0] ?? null;
+  });
+  ipcMain.handle('os.pickFolder', async (event, title?: unknown) => {
+    if (!mainFrame(event) || !win) return null;
     const r = await dialog.showOpenDialog(win, {
       properties: ['openDirectory', 'createDirectory'],
+      title: typeof title === 'string' ? title.slice(0, 200) : undefined,
     });
     return r.canceled ? null : (r.filePaths[0] ?? null);
   });
@@ -155,18 +362,37 @@ app.whenReady().then(() => {
   createWindow();
 
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+    if (!isQuitting && BrowserWindow.getAllWindows().length === 0) createWindow();
   });
 });
 
-// Cmd+Q / 菜单退出：先置位,让随后 Engine kill 的 exit 事件走"正常收尾"分支。
-app.on('before-quit', () => {
+// Cmd+Q and closing the final window share the same bounded shutdown handshake.
+app.on('before-quit', (event) => {
+  if (quitAllowed) return;
+  event.preventDefault();
+  if (quitPromise) return;
   isQuitting = true;
+  taskNotifications.stop();
+  updates?.close();
+  sendToRenderer({ t: 'evt', evt: { kind: 'engine.disconnected', reason: 'Application is closing; current work is being saved.' } });
+  const child = engine;
+  quitPromise = (async () => {
+    const closingRecovery = recovery?.close();
+    if (child) {
+      const outcome = await shutdownEngine(child);
+      if (outcome === 'forced') console.warn('Engine did not acknowledge a clean shutdown; unfinished work will require recovery on launch.');
+    }
+    await closingRecovery;
+    if (exportWrite) {
+      // A disconnected external volume must not keep application shutdown open forever.
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try { await Promise.race([exportWrite.catch(() => {}), new Promise<void>(resolve => { timer = setTimeout(resolve, 3000); })]); }
+      finally { clearTimeout(timer); }
+    }
+  })().finally(() => {
+    quitAllowed = true;
+    app.quit();
+  });
 });
 
-app.on('window-all-closed', () => {
-  // 单窗口应用：关窗即退（队列后台消化随 Engine 退出而停止，符合"应用运行期间"语义）
-  isQuitting = true;
-  engine?.kill();
-  app.quit();
-});
+app.on('window-all-closed', () => app.quit());

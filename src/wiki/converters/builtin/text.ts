@@ -11,7 +11,8 @@ export const textPassthrough: Converter = {
   version: '1',
   priority: 0,
   extensions: ['.txt', '.text'],
-  async convert({ bytes }) {
+  async convert({ bytes }, { signal }) {
+    signal?.throwIfAborted();
     return { content: bytes.toString('utf8') };
   },
 };

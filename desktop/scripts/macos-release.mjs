@@ -45,8 +45,12 @@ export function verifyApp(app, arch, teamId, version, execute = run) {
   checkSignature(execute('codesign', ['--display', '--verbose=4', app]), teamId);
   const actualVersion = execute('/usr/libexec/PlistBuddy', ['-c', 'Print :CFBundleShortVersionString', join(app, 'Contents/Info.plist')]).trim();
   if (actualVersion !== version) throw new Error(`Unexpected app version: ${actualVersion}`);
+  const executable = execute('/usr/libexec/PlistBuddy', ['-c', 'Print :CFBundleExecutable', join(app, 'Contents/Info.plist')]).trim();
+  if (!executable || executable === '.' || executable === '..' || /[\\/\u0000-\u001f\u007f]/.test(executable)) {
+    throw new Error('Invalid CFBundleExecutable in app metadata');
+  }
   const cpu = arch === 'x64' ? 'x86_64' : arch;
-  const architectures = execute('lipo', ['-archs', join(app, 'Contents/MacOS/pith')]).trim().split(/\s+/);
+  const architectures = execute('lipo', ['-archs', join(app, 'Contents/MacOS', executable)]).trim().split(/\s+/);
   if (!architectures.includes(cpu)) throw new Error(`Missing ${cpu} executable in ${app}`);
   execute('xcrun', ['stapler', 'validate', app]);
   const assessment = execute('spctl', ['--assess', '--type', 'execute', '--verbose=2', app]);

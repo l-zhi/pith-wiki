@@ -1,5 +1,6 @@
 import type { ScopeDTO } from '../shared/protocol.js';
 import { toolsForOpenAI, type AnyToolDef, type ToolContext } from '@core/tools/index.js';
+import { resolveRetrievalScope } from '@core/tools/wikiSources.js';
 import type { PiCoreToolSpec } from './piCoreAgent.js';
 
 /**
@@ -20,7 +21,7 @@ import type { PiCoreToolSpec } from './piCoreAgent.js';
  *
  * 参数仍过 zod：pi 用 JSON Schema 做了一遍校验，但 pith 的 handler 拿到的必须是 zod
  * 解析后的值（default 填充、coerce 都在 zod 里）。校验失败按 pith 语义返回错误对象
- * （不 throw）—— 模型据此自我纠正，与内置 Agent 行为一致。
+ * （不 throw）—— 模型据此自我纠正，由 pi 循环继续处理。
  */
 export function toToolSpecs(tools: AnyToolDef[], ctx: ToolContext): PiCoreToolSpec[] {
   const declared = toolsForOpenAI(tools);
@@ -28,15 +29,17 @@ export function toToolSpecs(tools: AnyToolDef[], ctx: ToolContext): PiCoreToolSp
     name: def.name,
     description: declared[i].function.description ?? '',
     parameters: (declared[i].function.parameters ?? {}) as Record<string, unknown>,
-    execute: async (args: unknown) => {
+    preserveArguments: !!def.jsonSchema,
+    execute: async (args: unknown, signal?: AbortSignal) => {
       let parsed: unknown;
       try {
-        parsed = def.parameters.parse(args ?? {});
+        parsed = def.parameters.parse(def.jsonSchema ? args : args ?? {});
       } catch (err) {
         return { ok: false, error: `Invalid arguments: ${(err as Error).message}` };
       }
       try {
-        return await def.handler(parsed as never, ctx);
+        signal?.throwIfAborted();
+        return await def.handler(parsed as never, { ...ctx, signal });
       } catch (err) {
         return { ok: false, error: (err as Error).message };
       }
@@ -46,23 +49,25 @@ export function toToolSpecs(tools: AnyToolDef[], ctx: ToolContext): PiCoreToolSp
 
 /**
  * `@`-mention 的范围钉死：用 scope 预算一段上下文，渲染成一条说明性前置消息。
- * 与 pith 内置 Agent 的 buildScopePreamble 同语义（那边是私有方法，这里为 pi-core 复刻）。
+ * 与工具调用共享同一 ContextAssembler 和范围规则。
  * 返回空串 → 不注入。
  */
 export function buildScopePreamble(ctx: ToolContext, question: string, scope: ScopeDTO): string {
   const collections = scope.collections ?? [];
   const folders = scope.folders ?? [];
   const entryIds = scope.entryIds ?? [];
-  if (!collections.length && !folders.length && !entryIds.length) return '';
-  const result = ctx.assembler.query(question, 4000, { collections, folders, entryIds });
-  if (!result.context) return '';
+  if (!collections.length && !folders.length && !entryIds.length && !scope.wikiPaths?.length && !scope.sourceJobIds?.length) return '';
+  const result = ctx.assembler.query(question, 4000, resolveRetrievalScope(ctx, { collections, folders, entryIds, ...(scope.wikiPaths ? { wikiPaths: scope.wikiPaths } : {}), ...(scope.sourceJobIds ? { sourceJobIds: scope.sourceJobIds } : {}) }));
+  if (!result.context && !scope.wikiPaths?.length && !scope.sourceJobIds?.length) return '';
   const hints: string[] = [];
   if (collections.length) hints.push(`collections: ${collections.join(', ')}`);
   if (folders.length) hints.push(`folders: ${folders.map((f) => `${f.collection}/${f.subpath}`).join(', ')}`);
+  if (scope.wikiPaths?.length) hints.push(`selected Wiki paths: ${JSON.stringify(scope.wikiPaths)}`);
+  if (scope.sourceJobIds?.length) hints.push(`selected source_job_id values: ${JSON.stringify(scope.sourceJobIds)}`);
   if (entryIds.length) hints.push(`pinned entries: ${entryIds.join(', ')}`);
   return (
     `[Scoped context for this question — ${hints.join(' · ')}. ` +
     `Answer primarily from the entries below; use wiki_query (already scoped) only if you need more.]\n\n` +
-    result.context
+    (result.context || 'No selected Wiki content is available. Use the scoped wiki_list / wiki_read_source tools for selected originals, or report missing material. Do not broaden the scope or substitute other files.')
   );
 }

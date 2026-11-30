@@ -1,9 +1,10 @@
 import path from 'node:path';
 import { ScheduledOutputArchive, type ScheduledOutputContext } from '@core/schedule/output.js';
 import type { LibraryService } from '@core/wiki/library.js';
+import type { OutputPublisher } from '@core/tools/index.js';
 import { artifactPath, type AgentLike } from './sessionManager.js';
 
-/** 归档在审稿完成后执行，覆盖内置 Agent 与委托 CLI；不让 UI 提前收到失效的文件链接。 */
+/** Archive a successful API turn before publishing its final file links. */
 export class ScheduledOutputAgent implements AgentLike {
   private readonly replacements = new Map<string, string>();
   private readonly finalTexts = new Map<number, string>();
@@ -12,10 +13,14 @@ export class ScheduledOutputAgent implements AgentLike {
     private readonly agent: AgentLike,
     private readonly library: LibraryService,
     private readonly context: ScheduledOutputContext,
+    private readonly outputCollection = 'output',
+    private readonly options: { sessionId?: string; assertHistoryAccess?: (history: () => unknown[]) => void; publishOutput?: OutputPublisher } = {},
   ) {}
 
   async send(text: string, opts: Parameters<AgentLike['send']>[1]): Promise<string> {
-    const archive = new ScheduledOutputArchive(this.library, this.context);
+    opts.signal?.throwIfAborted();
+    this.options.assertHistoryAccess?.(() => this.agent.exportHistory());
+    const archive = new ScheduledOutputArchive(this.library, this.context, this.outputCollection, this.options.sessionId, this.options.publishOutput);
     const written: string[] = [];
     const reply = await this.agent.send(text, {
       ...opts,
@@ -26,13 +31,16 @@ export class ScheduledOutputAgent implements AgentLike {
         },
         onToolRound: (event) => {
           if (event.ok) {
-            const file = artifactPath(event.name, event.args, archive.outputRoot, this.context);
+            const file = artifactPath(event.name, event.args, archive.outputRoot, this.context, event.result);
             if (file) written.push(file);
           }
           opts.events?.onToolRound?.(event);
         },
       },
     });
+    // A late reply is not permission to publish after the user cancelled.
+    opts.signal?.throwIfAborted();
+    this.options.assertHistoryAccess?.(() => this.agent.exportHistory());
     const outputs = archive.finish(reply, written);
     for (const [from, to] of outputs.moved) this.replacements.set(from, to);
     let final = this.replacePaths(reply);
@@ -55,6 +63,7 @@ export class ScheduledOutputAgent implements AgentLike {
         name: 'write_file',
         args: { path: file },
         ok: true,
+        result: { ok: true, path: file },
         preview: file.endsWith('.md') ? '已归档并加入 Wiki 索引' : '已归档附件',
       });
     opts.events?.onAssistantText?.({ text: final, final: true });

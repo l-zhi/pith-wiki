@@ -28,6 +28,8 @@ export interface Converter {
   extensions?: string[];
   /** 自定义匹配；返回 true 视为可处理。与 extensions 同时存在则任一命中即可。 */
   match?(filePath: string, mime?: string): boolean;
+  /** Optional full decode check before retaining a binary original or using a cached conversion. */
+  validateInput?(input: ConvertInput, ctx: ConvertContext): Promise<void>;
   convert(input: ConvertInput, ctx: ConvertContext): Promise<ConvertOutput>;
 }
 

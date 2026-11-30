@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { ToolDef } from './index.js';
+import { resolveRetrievalScope, inRetrievalScope, toolSourceDocuments } from './wikiSources.js';
 
 const params = z.object({
   /** 限定 collection（不传 = 全部 collection）。 */
@@ -41,12 +42,16 @@ export const wikiListTool: ToolDef<typeof params> = {
   name: 'wiki_list',
   description:
     'Browse wiki entries by metadata (id/title/summary/tags/source) without their content. Use as fallback when wiki_query returns nothing — the model can scan summaries and pick candidates by hand, then call wiki_get / wiki_read_source for detail. ' +
+    'Also includes admitted originals without a Wiki: these have source_job_id (not a Wiki id), no generated tags/content date, and a task status. Read them with wiki_read_source(source_job_id). ' +
     'Filters: collection, tags (OR), contains (id/title substring), and DATE RANGES (YYYY-MM-DD, inclusive): ' +
     "added_after/added_before filter by when the entry was first ADDED to pith (ingestedAt); date_after/date_before filter by the content's OWN date (entry.date). " +
     'For "what was added on day D" use added_after=added_before=D. NOTE: ingest/import time ≠ content date — a bulk import stamps everything with today\'s added date, so prefer date_* when you mean the content\'s own date.',
   parameters: params,
   handler: async (args, ctx) => {
-    const all = ctx.library.list(args.collection);
+    ctx.signal?.throwIfAborted();
+    ctx.library.refreshIfStale();
+    const scope = resolveRetrievalScope(ctx);
+    const all = ctx.library.list(args.collection).filter(entry => inRetrievalScope(entry, scope));
     const containsLower = args.contains?.toLowerCase();
     const tagSet = args.tags && args.tags.length > 0 ? new Set(args.tags) : null;
     const day = (iso: string | undefined): string => (iso ? iso.slice(0, 10) : '');
@@ -78,9 +83,9 @@ export const wikiListTool: ToolDef<typeof params> = {
     // 按 updated 降序，最新的最先列出（用户更可能记得最近写的笔记）
     filtered.sort((a, b) => b.updated.localeCompare(a.updated));
 
-    const trimmed = filtered.slice(0, args.limit);
-    const items = trimmed.map((e) => ({
+    const wikiItems = filtered.map((e) => ({
       id: e.id,
+      wiki_path: e.wikiPath,
       title: e.title,
       collection: e.collection,
       summary: e.summary,
@@ -95,11 +100,24 @@ export const wikiListTool: ToolDef<typeof params> = {
       ...(e.date ? { date: e.date } : {}), // 内容自身日期（若有）
     }));
 
+    const sources = toolSourceDocuments(ctx, args.collection);
+    const sourceItems = sources.documents.filter(document => {
+      if (tagSet || args.date_after || args.date_before) return false;
+      if (containsLower && !document.title.toLowerCase().includes(containsLower)) return false;
+      const added = day(document.enqueuedAt);
+      return (!args.added_after || added >= args.added_after) && (!args.added_before || added <= args.added_before);
+    }).map(document => ({ source_job_id: document.jobId, title: document.title, collection: document.collection,
+      subpath: document.subpath, status: document.status, wiki_generated: false, processing: document.processing,
+      summary: '', tags: [], links: [], source: document.source,
+      updated: document.updated, ingestedAt: document.enqueuedAt }));
+    const combined = [...wikiItems, ...sourceItems].sort((a, b) => b.updated.localeCompare(a.updated));
+    const items = combined.slice(0, args.limit);
     return {
       ok: true,
-      total_matched: filtered.length,
+      source_warning: sources.warning,
+      total_matched: combined.length,
       returned: items.length,
-      truncated: filtered.length > items.length,
+      truncated: combined.length > items.length,
       items,
     };
   },

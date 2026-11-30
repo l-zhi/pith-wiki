@@ -65,7 +65,7 @@ export function LogoMark({
       height={size}
       style={{ display: 'block', flex: 'none', ...style }}
       role="img"
-      aria-label={title ?? 'pith'}
+      aria-label={title ?? 'Pith'}
     >
       {title ? <title>{title}</title> : null}
       <rect x="0" y="0" width="120" height="120" rx={radius} ry={radius} fill={bg} />
@@ -109,9 +109,9 @@ export interface LogoLockupProps {
   /** mark 像素尺寸。默认 22。 */
   size?: number;
   variant?: 'full' | 'simple';
-  /** 字标主色（"pith"）。默认 var(--text-primary)。 */
+  /** 字标主色（"Pith"）。默认 var(--text-primary)。 */
   wordColor?: string;
-  /** 可选的 accent 后缀（如 "wiki"），用 mk 色显示；省略则只显示 "pith"。 */
+  /** 可选的 accent 后缀（如 "wiki"），用 mk 色显示；省略则只显示 "Pith"。 */
   subword?: string;
   /** mark 与字标的品牌红（也用于 subword）。默认 var(--status-brand)。 */
   mk?: string;
@@ -135,7 +135,7 @@ export function LogoLockup({
   style,
 }: LogoLockupProps) {
   return (
-    <span style={{ display: 'inline-flex', alignItems: 'center', gap, ...style }}>
+    <span role="img" aria-label={`Pith${subword ?? ''}`} style={{ display: 'inline-flex', alignItems: 'center', gap, ...style }}>
       <LogoMark size={size} variant={variant} mk={mk} ink={ink ?? 'rgba(0,0,0,0.18)'} />
       <span
         style={{
@@ -146,7 +146,7 @@ export function LogoLockup({
           color: wordColor,
         }}
       >
-        pith
+        Pith
         {subword ? <span style={{ color: mk }}>{subword}</span> : null}
       </span>
     </span>

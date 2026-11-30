@@ -15,17 +15,25 @@ const PRESETS: Record<string, { baseURL: string; model: string }> = {
 
 /**
  * 首启引导（PRD：检测不到可用 key 时弹出）：选 provider + 粘贴 key →
- * 写入 ~/.pith-wiki/config.json 的 providers map（与 CLI 同一事实源）。
+ * 写入当前 profile 的 config.json；也可跳过，直接阅读本地资料。
  */
 export function Onboarding() {
+  const dialog = React.useRef<HTMLDialogElement>(null);
   const { t } = useTranslation();
   const saveOnboarding = useStore((s) => s.saveOnboarding);
+  const skipOnboarding = useStore((s) => s.skipOnboarding);
   const [provider, setProvider] = React.useState('deepseek');
   const [model, setModel] = React.useState(PRESETS.deepseek.model);
   const [baseURL, setBaseURL] = React.useState(PRESETS.deepseek.baseURL);
   const [apiKey, setApiKey] = React.useState('');
   const [saving, setSaving] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
+  React.useEffect(() => {
+    const previous = document.activeElement as HTMLElement | null;
+    const node = dialog.current!;
+    node.showModal();
+    return () => { node.close(); previous?.focus(); };
+  }, []);
 
   const pick = (p: string) => {
     setProvider(p);
@@ -53,10 +61,13 @@ export function Onboarding() {
   };
 
   return (
-    <div
+    <dialog ref={dialog} className="onboarding-dialog" role="dialog" aria-labelledby="onboarding-title"
+      onCancel={event => { event.preventDefault(); if (!saving) void skipOnboarding(); }}
       style={{
         position: 'fixed',
         inset: 0,
+        width: '100%', height: '100%', maxWidth: 'none', maxHeight: 'none', margin: 0, border: 0, padding: 16,
+        color: 'var(--text-primary)',
         zIndex: 50,
         display: 'flex',
         alignItems: 'center',
@@ -66,7 +77,7 @@ export function Onboarding() {
         backdropFilter: 'var(--blur-thick)',
       }}
     >
-      <Card container padding="0" style={{ width: 480, overflow: 'hidden' }}>
+      <Card container padding="0" style={{ width: 480, maxWidth: '100%', maxHeight: '100%', overflowY: 'auto' }}>
         <div style={{ padding: '32px 36px 0', textAlign: 'center' }}>
           <LogoMark
             size={56}
@@ -77,11 +88,11 @@ export function Onboarding() {
             title="pith"
             style={{ display: 'inline-block' }}
           />
-          <h1 style={{ margin: '16px 0 6px', fontSize: 'var(--text-title-2)', fontWeight: 700, letterSpacing: 'var(--tracking-tight)', color: 'var(--text-primary)' }}>
+          <h1 id="onboarding-title" style={{ margin: '16px 0 6px', fontSize: 'var(--text-title-2)', fontWeight: 700, letterSpacing: 'var(--tracking-tight)', color: 'var(--text-primary)' }}>
             {t('onboarding.welcome')}
           </h1>
           <p style={{ margin: 0, fontSize: 'var(--text-subhead)', color: 'var(--text-secondary)', lineHeight: 'var(--leading-normal)' }}>
-            {t('onboarding.desc', { path: '~/.pith-wiki/config.json' })}
+            {t('onboarding.desc')}
           </p>
         </div>
 
@@ -132,8 +143,11 @@ export function Onboarding() {
           <Button variant="primary" size="lg" fullWidth onClick={() => void save()} disabled={saving}>
             {saving ? t('onboarding.connecting') : t('onboarding.start')}
           </Button>
+          <Button variant="ghost" fullWidth disabled={saving} onClick={() => void skipOnboarding()}>
+            {t('onboarding.browseLocal')}
+          </Button>
         </div>
       </Card>
-    </div>
+    </dialog>
   );
 }

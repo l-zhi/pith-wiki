@@ -20,7 +20,9 @@
     "src/preload/index.ts",
     "tests/**/*",
     "electron.vite.config.ts",
+    "scripts/recovery-native.ts",
+    "scripts/desktop-native.ts",
     "../src/**/*.ts"
   ],
-  "exclude": ["../src/cli/initInteractive.ts"]
+  "exclude": ["../src/cli/initInteractive.ts", "tests/**/*.test.tsx"]
 }

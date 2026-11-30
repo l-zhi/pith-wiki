@@ -1,6 +1,30 @@
 import { defineConfig, externalizeDepsPlugin } from 'electron-vite';
 import react from '@vitejs/plugin-react';
 import { resolve } from 'node:path';
+import fs from 'node:fs';
+
+/** Bundle PDF.js fonts/CMaps/codecs locally; development serves the same assets. */
+function pdfAssets() {
+  const root = resolve(__dirname, 'node_modules/pdfjs-dist');
+  const folders = ['cmaps', 'standard_fonts', 'wasm'];
+  return {
+    name: 'local-pdf-assets',
+    generateBundle(this: { emitFile(file: { type: 'asset'; fileName: string; source: Buffer }): void }) {
+      for (const folder of folders) for (const name of fs.readdirSync(resolve(root, folder))) {
+        const file = resolve(root, folder, name);
+        if (fs.statSync(file).isFile()) this.emitFile({ type: 'asset', fileName: `pdf-assets/${folder}/${name}`, source: fs.readFileSync(file) });
+      }
+    },
+    configureServer(server: { middlewares: { use(path: string, handler: (req: { url?: string }, res: { setHeader(key: string, value: string): void; end(data: Buffer): void }, next: () => void) => void): void } }) {
+      server.middlewares.use('/pdf-assets', (req, res, next) => {
+        const match = /^\/(cmaps|standard_fonts|wasm)\/([a-zA-Z0-9_.-]+)$/.exec(req.url ?? '');
+        if (!match || match[2] === '.' || match[2] === '..') return next();
+        try { res.setHeader('Content-Type', match[2].endsWith('.wasm') ? 'application/wasm' : 'application/octet-stream'); res.end(fs.readFileSync(resolve(root, match[1], match[2]))); }
+        catch { next(); }
+      });
+    },
+  };
+}
 
 /**
  * 三段构建：
@@ -37,7 +61,7 @@ export default defineConfig({
     },
   },
   renderer: {
-    plugins: [react()],
+    plugins: [react(), pdfAssets()],
     // dev server 端口（默认 5173 易与其它本地服务冲突）；strictPort 避免静默顺延又撞上
     server: { port: 5273, strictPort: true },
     build: {

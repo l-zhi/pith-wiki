@@ -11,4 +11,4 @@ import './polyfills.js';
 import { cliEnvironment } from './cliEnvironment.js';
 
 // Resolve the GUI launch environment before business modules capture any PATH.
-void cliEnvironment.refresh().then(() => import('./bootstrap.js'));
+void (process.env.PITH_WIKI_RECOVERY_COPY ? Promise.resolve() : cliEnvironment.refresh()).then(() => import('./bootstrap.js'));

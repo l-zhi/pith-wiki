@@ -1,9 +1,8 @@
 import { z } from 'zod';
-import type { ChatClient } from '../llm/transport.js';
 import type { Config } from '../config.js';
 import { LibraryService } from '../wiki/library.js';
 import { ContextAssembler, type QueryScope } from '../wiki/assembler.js';
-import { HydrationService } from '../wiki/hydration.js';
+import { createHydrationService, type HydrationService } from '../wiki/hydration.js';
 import {
   buildConverterPipeline,
   type Converter,
@@ -33,7 +32,14 @@ export type ApprovalAnswer = 'yes' | 'no' | 'always';
  */
 export type RunOrigin = 'scheduled' | 'interactive';
 
+/** Host-owned durable provenance around a synchronous, exclusive publication.
+ * The callback must use EEXIST only when the destination was not published. */
+export type OutputFingerprint = { sha256: string; bytes: number; sourcePath?: string };
+export type OutputPublisher = (file: string, content: Buffer | OutputFingerprint, publish: () => void, stagingPath?: string) => void;
+
 export interface ToolContext {
+  /** Lifetime of the current tool invocation; never store on the shared context. */
+  signal?: AbortSignal;
   config: Config;
   library: LibraryService;
   assembler: ContextAssembler;
@@ -41,14 +47,15 @@ export interface ToolContext {
   /** 会话触发来源；缺省构造（buildContext 不传）视为 interactive。 */
   origin: RunOrigin;
   scheduledOutput?: ScheduledOutputContext;
+  publishOutput?: OutputPublisher;
   /** 会话内已放行的命令二进制（run_command 审批答 `a` 后加入）。 */
   approvedCommands: Set<string>;
   /**
-   * 命令执行审批通道。仅 REPL 注入（有 UI 才能审批）；缺省 undefined →
+   * 命令执行审批通道，由桌面会话宿主注入并接收本次工具的取消信号；缺省 undefined →
    * run_command 直接拒绝 —— 执行命令比写文件危险一级，非交互路径不沿用
    * write_file 的"子命令旁路"先例。
    */
-  requestCommandApproval?: (command: string, argvPreview: string) => Promise<ApprovalAnswer>;
+  requestCommandApproval?: (command: string, argvPreview: string, signal?: AbortSignal) => Promise<ApprovalAnswer>;
   /** 转换器注册表。批量 ingest / 队列 worker / wiki_ingest 工具都从这里取。 */
   converterRegistry: ConverterRegistry;
   /** 转换结果缓存（按 cacheConverted 决定是 FS 还是 Null 实现）。 */
@@ -76,10 +83,15 @@ export interface ToolDef<P extends z.ZodTypeAny = z.ZodTypeAny> {
   name: string;
   description: string;
   parameters: P;
+  /** Native schema, validated by the handler (e.g. MCP). Do not reduce through Zod. */
+  jsonSchema?: Record<string, unknown>;
   handler: (args: z.infer<P>, ctx: ToolContext) => Promise<unknown>;
 }
 
 export interface BuildContextExtras {
+  publishOutput?: OutputPublisher;
+  /** Shared Wiki route; never use the chat client for generation. */
+  hydrator?: HydrationService;
   /** 宿主注入的额外转换器（priority 默认 100，自然覆盖内置）。 */
   converters?: Converter[];
   /**
@@ -94,7 +106,7 @@ export interface BuildContextExtras {
    * 不传则 buildContext 用一个空 registry 兜底。
    */
   skillRegistry?: SkillRegistry;
-  /** 命令执行审批通道（仅 REPL 提供）。见 ToolContext.requestCommandApproval。 */
+  /** 命令执行审批通道（由宿主提供）。见 ToolContext.requestCommandApproval。 */
   requestCommandApproval?: ToolContext['requestCommandApproval'];
   /** 定时任务服务（仅桌面 engine 提供）。见 ToolContext.scheduleService。 */
   scheduleService?: ScheduleService;
@@ -105,7 +117,6 @@ export interface BuildContextExtras {
 
 export function buildContext(
   config: Config,
-  client: ChatClient,
   /**
    * 可选传入一个已经构造好的 LibraryService。
    *
@@ -120,7 +131,7 @@ export function buildContext(
 ): ToolContext {
   const lib = library ?? new LibraryService(config.wikiRoot, { ignoredDirs: [config.outputDir] });
   const assembler = new ContextAssembler(lib);
-  const hydrator = new HydrationService(client, config.model, lib, config.supportsJsonMode);
+  const hydrator = extras.hydrator ?? createHydrationService(config, lib);
   let registry: ConverterRegistry;
   let cache: ConverterCache;
   if (extras.converterRegistry && extras.converterCache) {
@@ -142,6 +153,7 @@ export function buildContext(
     hydrator,
     origin: extras.origin ?? 'interactive',
     scheduledOutput: extras.scheduledOutput,
+    publishOutput: extras.publishOutput,
     approvedCommands: new Set(),
     requestCommandApproval: extras.requestCommandApproval,
     converterRegistry: registry,
@@ -168,41 +180,107 @@ export const ALL_TOOLS: AnyToolDef[] = [
   wikiQueueStatusTool,
 ];
 
-function zodToJsonSchema(schema: z.ZodTypeAny): Record<string, unknown> {
-  // Minimal hand-rolled converter for the small set of zod constructs we use.
-  // Avoids the zod-to-json-schema dep for v0.
-  if (schema instanceof z.ZodString) return { type: 'string' };
-  if (schema instanceof z.ZodNumber) return { type: 'number' };
-  if (schema instanceof z.ZodBoolean) return { type: 'boolean' };
-  if (schema instanceof z.ZodArray) {
-    return { type: 'array', items: zodToJsonSchema(schema.element) };
+/** Inspect Zod 3 definitions, not instanceof: desktop has its own Zod copy. */
+function acceptsUndefined(schema: z.ZodTypeAny): boolean {
+  const def = schema._def;
+  switch (def.typeName) {
+    case 'ZodOptional': case 'ZodDefault': case 'ZodAny': case 'ZodUnknown': return true;
+    case 'ZodNullable': return acceptsUndefined(def.innerType);
+    case 'ZodUnion': return def.options.some(acceptsUndefined);
+    default: return false;
   }
-  if (schema instanceof z.ZodEnum) {
-    return { type: 'string', enum: schema.options };
-  }
-  if (schema instanceof z.ZodOptional) {
-    return zodToJsonSchema(schema.unwrap());
-  }
-  if (schema instanceof z.ZodDefault) {
-    return zodToJsonSchema(schema.removeDefault());
-  }
-  if (schema instanceof z.ZodObject) {
-    const shape = schema.shape as Record<string, z.ZodTypeAny>;
-    const properties: Record<string, unknown> = {};
-    const required: string[] = [];
-    for (const [key, value] of Object.entries(shape)) {
-      properties[key] = zodToJsonSchema(value);
-      const isOptional = value instanceof z.ZodOptional || value instanceof z.ZodDefault;
-      if (!isOptional) required.push(key);
+}
+
+function zodToJsonSchema(schema: z.ZodTypeAny, location: string): Record<string, unknown> {
+  const def = schema._def;
+  const unsupported = (detail = String(def.typeName)) => {
+    throw new Error(`Unsupported tool parameter schema at ${location}: ${detail}. Supply an explicit JSON Schema with runtime validation.`);
+  };
+  if (def.coerce) unsupported('coercion');
+  let result: Record<string, unknown>;
+  switch (def.typeName) {
+    case 'ZodString': {
+      result = { type: 'string' };
+      const patterns: string[] = [];
+      for (const check of def.checks) {
+        switch (check.kind) {
+          case 'min': result.minLength = Math.max(Number(result.minLength ?? 0), check.value); break;
+          case 'max': result.maxLength = Math.min(Number(result.maxLength ?? Infinity), check.value); break;
+          case 'length':
+            result.minLength = Math.max(Number(result.minLength ?? 0), check.value);
+            result.maxLength = Math.min(Number(result.maxLength ?? Infinity), check.value); break;
+          case 'regex':
+            if (check.regex.flags) unsupported('regular-expression flags');
+            patterns.push(check.regex.source); break;
+          case 'url': result.format = 'uri'; break;
+          default: unsupported(`string ${check.kind}`);
+        }
+      }
+      if (patterns.length === 1) result.pattern = patterns[0];
+      if (patterns.length > 1) result.allOf = patterns.map(pattern => ({ pattern }));
+      break;
     }
-    return {
-      type: 'object',
-      properties,
-      required,
-      additionalProperties: false,
-    };
+    case 'ZodNumber': {
+      result = { type: 'number' };
+      for (const check of def.checks) {
+        if (check.kind === 'int') result.type = 'integer';
+        else if (check.kind === 'min' || check.kind === 'max') {
+          if (!Number.isFinite(check.value)) unsupported('non-finite bound');
+          const key = check.kind === 'min' ? check.inclusive ? 'minimum' : 'exclusiveMinimum' : check.inclusive ? 'maximum' : 'exclusiveMaximum';
+          result[key] = check.kind === 'min' ? Math.max(Number(result[key] ?? -Infinity), check.value)
+            : Math.min(Number(result[key] ?? Infinity), check.value);
+        } else if (check.kind === 'multipleOf') {
+          if (!Number.isFinite(check.value) || check.value <= 0) unsupported('non-positive or non-finite multipleOf');
+          const constraints = (result.allOf ??= []) as Record<string, unknown>[];
+          constraints.push({ multipleOf: check.value });
+        } else if (check.kind !== 'finite') unsupported(`number ${check.kind}`);
+      }
+      break;
+    }
+    case 'ZodBoolean': result = { type: 'boolean' }; break;
+    case 'ZodNull': result = { type: 'null' }; break;
+    case 'ZodAny': case 'ZodUnknown': result = {}; break; // Intentional unrestricted JSON.
+    case 'ZodLiteral':
+      if (def.value !== null && !['string', 'number', 'boolean'].includes(typeof def.value) || typeof def.value === 'number' && !Number.isFinite(def.value)) unsupported('non-JSON literal');
+      result = { const: def.value }; break;
+    case 'ZodEnum': result = { type: 'string', enum: def.values }; break;
+    case 'ZodOptional': case 'ZodDefault':
+      // Defaults apply when the handler parses input; never run a default factory here.
+      result = zodToJsonSchema(def.innerType, location); break;
+    case 'ZodNullable': result = { anyOf: [zodToJsonSchema(def.innerType, location), { type: 'null' }] }; break;
+    case 'ZodUnion': case 'ZodDiscriminatedUnion':
+      result = { anyOf: def.options.map((option: z.ZodTypeAny, i: number) => zodToJsonSchema(option, `${location}[${i}]`)) }; break;
+    case 'ZodArray':
+      result = { type: 'array', items: zodToJsonSchema(def.type, `${location}[]`) };
+      if (def.minLength) result.minItems = def.minLength.value;
+      if (def.maxLength) result.maxItems = def.maxLength.value;
+      if (def.exactLength) {
+        result.minItems = Math.max(Number(result.minItems ?? 0), def.exactLength.value);
+        result.maxItems = Math.min(Number(result.maxItems ?? Infinity), def.exactLength.value);
+      }
+      break;
+    case 'ZodRecord': {
+      result = { type: 'object', additionalProperties: zodToJsonSchema(def.valueType, `${location}.*`) };
+      const keys = zodToJsonSchema(def.keyType, `${location}.<key>`);
+      if (Object.keys(keys).some(key => key !== 'type') || keys.type !== 'string') result.propertyNames = keys;
+      break;
+    }
+    case 'ZodObject': {
+      const shape = def.shape() as Record<string, z.ZodTypeAny>;
+      const properties: Record<string, unknown> = Object.create(null);
+      const required: string[] = [];
+      for (const [key, value] of Object.entries(shape)) {
+        properties[key] = zodToJsonSchema(value, `${location}.${key}`);
+        if (!acceptsUndefined(value)) required.push(key);
+      }
+      result = { type: 'object', properties, required,
+        additionalProperties: def.catchall?._def.typeName !== 'ZodNever'
+          ? zodToJsonSchema(def.catchall, `${location}.*`) : def.unknownKeys === 'passthrough' };
+      break;
+    }
+    default: return unsupported();
   }
-  return {};
+  return schema.description === undefined ? result : { ...result, description: schema.description };
 }
 
 /**
@@ -217,7 +295,7 @@ export function toolsForOpenAI(tools: AnyToolDef[] = ALL_TOOLS) {
     function: {
       name: t.name,
       description: t.description,
-      parameters: zodToJsonSchema(t.parameters),
+      parameters: t.jsonSchema ?? zodToJsonSchema(t.parameters, `${t.name}.parameters`),
     },
   }));
 }

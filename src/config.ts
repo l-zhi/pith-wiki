@@ -4,21 +4,61 @@ import path from 'node:path';
 import { z } from 'zod';
 import { pithWikiHome } from './paths.js';
 import { REASONING_EFFORTS, reasoningEffortsFor } from './llm/modelSettings.js';
+import { checkConfigObject, readConfigSnapshot } from './configFile.js';
 
-/**
- * 把 config.json 的 `secrets` map 灌进 `process.env`。
- *
- * 这是密钥的**唯一持久化源**（取代旧的 `.env` 文件）：DEEPSEEK_API_KEY 这类
- * provider key（被 entry.apiKeyEnv 引用）和 skill 的 http_request auth_env，
- * 运行时都从 process.env 读，这里在 load 时一次性填好。
- *
- * 无条件覆盖（config.json 即权威）；只 set 不 unset——删 key 由写入侧
- * （setSkillEnv 空值分支）显式 delete，re-load 不负责清理残留。
- */
-function applySecretsToEnv(secrets: Record<string, string> | undefined): void {
-  for (const [k, v] of Object.entries(secrets ?? {})) {
-    if (typeof v === 'string') process.env[k] = v;
+export const DEFAULT_MAX_CONTEXT_TOKENS = 256_000;
+
+// Track only values injected by us. Shell-provided values always take precedence.
+const injectedSecrets = new Map<string, string>();
+
+function withConfigSecrets<T>(secrets: unknown, run: () => T, commit: boolean): T {
+  if (secrets !== undefined && (!secrets || typeof secrets !== 'object' || Array.isArray(secrets))) {
+    throw new Error('Config secrets must be a map of environment names to strings.');
   }
+  const entries = Object.entries(secrets ?? {});
+  for (const [key, value] of entries) {
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key) || typeof value !== 'string' || value.includes('\0')) {
+      throw new Error('Invalid config secret name or value.');
+    }
+  }
+  const beforeOwned = new Map(injectedSecrets);
+  const keys = new Set([...injectedSecrets.keys(), ...entries.map(([key]) => key)]);
+  const before = new Map([...keys].map((key) => [key, process.env[key]]));
+  let success = false;
+  try {
+    for (const [key, value] of injectedSecrets) {
+      if (process.env[key] === value) delete process.env[key];
+    }
+    injectedSecrets.clear();
+    for (const [key, value] of entries) {
+      if (process.env[key] === undefined) {
+        process.env[key] = value as string;
+        injectedSecrets.set(key, value as string);
+      }
+    }
+    const result = run();
+    success = true;
+    return result;
+  } finally {
+    if (!success || !commit) {
+      for (const [key, value] of before) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+      injectedSecrets.clear();
+      for (const [key, value] of beforeOwned) injectedSecrets.set(key, value);
+    }
+  }
+}
+
+/** Apply a saved secrets map without retaining removed file-owned values. */
+export function applyConfigSecrets(secrets: unknown): void {
+  withConfigSecrets(secrets, () => {}, true);
+}
+
+/** Resolve one current file secret using the same shell precedence, without changing the runtime. */
+export function resolveConfigSecret(name: string, secrets: unknown): string | undefined {
+  return withConfigSecrets(secrets, () => process.env[name], false);
 }
 
 /**
@@ -105,7 +145,7 @@ export const ProviderSchema = z
      *   - bare：连 CLAUDE.md/hooks/plugin 一起屏蔽，但 CC 会强制用 ANTHROPIC_API_KEY，
      *     **放弃订阅额度**
      *   - off：完全继承用户环境
-     * 详见 desktop/src/engine/claudeCodeAgent.ts 的 isolation 注释。
+     * 遗留字段仅用于兼容读取，不再启动聊天 CLI。
      */
     isolation: z.enum(['standard', 'bare', 'off']).optional(),
     /** claude-code 专属：从该 env 变量读 OAuth token（oauthToken 的替代，避免明文落 config）。 */
@@ -140,7 +180,24 @@ export const ProviderSchema = z
   });
 export type ProviderConfig = z.infer<typeof ProviderSchema>;
 
-const ConfigSchema = z.object({
+export const WatchDirectorySchema = z.object({
+  path: z.string().min(1),
+  collection: z.string().optional(),
+  collectionFromSubdir: z.boolean().default(false),
+  fallbackCollection: z.string().optional(),
+  subdirAlias: z.record(z.string(), z.string()).default({}),
+  initialScan: z.boolean().default(false),
+  processing: z.enum(['source', 'wiki']).optional(),
+  enabled: z.boolean().optional(),
+  recursive: z.boolean().optional(),
+  extensions: z.array(z.string().regex(/^\.[a-zA-Z0-9]+$/)).min(1).max(64).optional(),
+  ignore: z.array(z.string()).default([]),
+});
+
+export const ConfigSchema = z.object({
+  notifications: z.object({ enabled: z.boolean().default(false), sound: z.boolean().default(false) }).default({}),
+  /** Optional content-free diagnostics; never enabled by ambient OTEL variables. */
+  telemetry: z.object({ enabled: z.boolean().default(false), endpoint: z.string().optional(), apiKeyEnv: z.string().optional() }).optional(),
   apiKey: z.string().default(''),
   baseURL: z.string().url(),
   model: z.string().min(1),
@@ -165,12 +222,10 @@ const ConfigSchema = z.object({
    */
   transport: z.enum(['openai', 'pi-ai']).default('openai'),
   /**
-   * **对话** agent loop 的实现（水合/队列/digest 不受影响，永远是 pith 自己的链路）：
-   *   - `pith`（默认）：pith 手写的 tool loop（src/llm/agent.ts）
-   *   - `pi-core`：`@earendil-works/pi-agent-core` 的 loop（desktop only，见
-   *     docs/PRD-pi-core-agent.md）。工具/沙箱/审批/安全过滤全部沿用 pith 的，
-   *     换的只是「谁在驱动这个循环」。
-   * env: PITH_WIKI_AGENT_IMPL。
+   * Legacy experiment selector, accepted so existing config remains readable.
+   * Desktop API conversations now always use pi-agent-core; this value and
+   * PITH_WIKI_AGENT_IMPL no longer select a desktop fallback loop.
+   * CLI/REPL and structured Wiki generation keep their existing runtime.
    */
   agentImpl: z.enum(['pith', 'pi-core']).default('pith'),
   /**
@@ -192,7 +247,8 @@ const ConfigSchema = z.object({
   /** 当前激活的 provider key（必须出现在 providers 里）。空 → 不切换。聊天用。 */
   activeProvider: z.string().optional(),
   /**
-   * 水合（hydration / queue / digest）专用 provider key。空 → 自动选第一个 openai provider。
+   * 水合（hydration / queue / digest）专用 provider key。空 → 沿用 API 聊天模型，
+   * 委托型聊天则选第一个 API provider。显式选择无效时不得切换到其他 provider。
    * 让「聊天切到 claude-code」时，后台水合仍走一个 API provider —— claude-code 不适合
    * 批量 JSON 水合，也会很快耗尽订阅额度。
    */
@@ -220,6 +276,8 @@ const ConfigSchema = z.object({
    * 可在 config.json 或 PITH_WIKI_MAX_STEPS 调整。
    */
   maxSteps: z.number().int().positive(),
+  /** Desktop chat input estimate budget; original history is never truncated. */
+  maxContextTokens: z.number().int().min(2048).default(DEFAULT_MAX_CONTEXT_TOKENS),
   /** 审稿模式（ReviewingAgent，桌面端）最大打回轮次。默认 2；到顶返回最后一版。 */
   reviewMaxRounds: z.number().int().min(1).max(5).default(2),
   /**
@@ -267,19 +325,7 @@ const ConfigSchema = z.object({
    *   - initialScan: 启动时把目录里已有 .md 全部入队（已 ingest 过的会被 dedup 跳过）。
    *   - ignore: 用户额外的 micromatch glob，并入 DEFAULT_IGNORED 一起忽略。
    */
-  watchDirs: z
-    .array(
-      z.object({
-        path: z.string().min(1),
-        collection: z.string().optional(),
-        collectionFromSubdir: z.boolean().default(false),
-        fallbackCollection: z.string().optional(),
-        subdirAlias: z.record(z.string(), z.string()).default({}),
-        initialScan: z.boolean().default(false),
-        ignore: z.array(z.string()).default([]),
-      }),
-    )
-    .default([]),
+  watchDirs: z.array(WatchDirectorySchema).default([]),
   /**
    * REPL 启动时是否同时起 watcher（前提是 watchDirs 非空）。
    * 关掉的方式：CLI `--no-auto-watch`，或 ~/.pith-wiki/config.json 里写 false。
@@ -341,6 +387,7 @@ const ConfigSchema = z.object({
 export type Config = z.infer<typeof ConfigSchema>;
 
 export interface ConfigOverrides {
+  notifications?: { enabled: boolean; sound: boolean };
   apiKey?: string;
   baseURL?: string;
   model?: string;
@@ -351,6 +398,7 @@ export interface ConfigOverrides {
   readOnly?: boolean;
   requestTimeoutMs?: number;
   maxSteps?: number;
+  maxContextTokens?: number;
   commandTimeoutMs?: number;
   httpTimeoutMs?: number;
   maxToolPayloadBytes?: number;
@@ -368,6 +416,10 @@ export interface ConfigOverrides {
     fallbackCollection?: string;
     subdirAlias?: Record<string, string>;
     initialScan?: boolean;
+    processing?: 'source' | 'wiki';
+    enabled?: boolean;
+    recursive?: boolean;
+    extensions?: string[];
     ignore?: string[];
   }>;
   watchAutoStart?: boolean;
@@ -381,11 +433,12 @@ export interface ConfigOverrides {
   securityRulesFiles?: string[];
 }
 
-const DEFAULTS = {
+export const DEFAULTS = {
   baseURL: 'https://api.deepseek.com',
   model: 'deepseek-chat',
   requestTimeoutMs: 120_000,
   maxSteps: 25,
+  maxContextTokens: DEFAULT_MAX_CONTEXT_TOKENS,
   reviewMaxRounds: 2,
   commandTimeoutMs: 60_000,
   httpTimeoutMs: 30_000,
@@ -398,25 +451,6 @@ const DEFAULTS = {
   digestCollection: 'output',
   cacheConverted: true,
 };
-
-/**
- * 读取持久化 config 文件。
- *
- * 默认路径：`~/.pith-wiki/config.json`。
- * 测试 / 嵌入场景：通过 `PITH_WIKI_CONFIG_PATH` env 改向；指向不存在的文件等价于"没有 config"。
- * 这条 env 主要给 vitest 用：让 `npm test` 在维护者本机不被真实 config 污染。
- *
- * 找不到文件不抛错（这是常态：用户没建过 config）；JSON 解析失败必须抛（用户写错了要立刻知道）。
- */
-function loadFileConfig(): Partial<Config> {
-  const file = process.env.PITH_WIKI_CONFIG_PATH ?? path.join(pithWikiHome(), 'config.json');
-  if (!fs.existsSync(file)) return {};
-  try {
-    return JSON.parse(fs.readFileSync(file, 'utf8'));
-  } catch (err) {
-    throw new Error(`Failed to parse ${file}: ${(err as Error).message}`);
-  }
-}
 
 /**
  * 三态布尔 env 解析：'true'/'1' → true，'false'/'0' → false，其余（含未设置）→ undefined。
@@ -503,10 +537,20 @@ export function parsePositiveIntEnv(raw: string | undefined): number | undefined
  * 会先灌进 process.env（密钥唯一源，取代旧 `.env`）。
  */
 export function loadConfigFromEnv(overrides: ConfigOverrides = {}): Config {
-  const file = loadFileConfig();
-  // 密钥唯一源：把 config.json 的 secrets 灌进 process.env，必须在下面读
-  // process.env.DEEPSEEK_API_KEY / applyActiveProvider(→entry.apiKeyEnv) 之前。
-  applySecretsToEnv(file.secrets);
+  return resolveConfigFile(readConfigSnapshot().data, overrides, true);
+}
+
+/** Validate a candidate using the normal precedence rules without changing runtime credentials. */
+export function previewConfigFile(file: Record<string, unknown>, overrides: ConfigOverrides = {}): Config {
+  return resolveConfigFile(file, overrides, false);
+}
+
+function resolveConfigFile(data: Record<string, unknown>, overrides: ConfigOverrides, commit: boolean): Config {
+  checkConfigObject(data);
+  return withConfigSecrets(data.secrets, () => resolveConfig(data as Partial<Config>, overrides), commit);
+}
+
+function resolveConfig(file: Partial<Config>, overrides: ConfigOverrides): Config {
   const cwd = process.cwd();
   const workspaceRoot =
     overrides.workspaceRoot ?? process.env.PITH_WIKI_WORKSPACE ?? file.workspaceRoot ?? cwd;
@@ -593,6 +637,9 @@ export function loadConfigFromEnv(overrides: ConfigOverrides = {}): Config {
       parsePositiveIntEnv(process.env.PITH_WIKI_TIMEOUT_MS) ??
       file.requestTimeoutMs ??
       DEFAULTS.requestTimeoutMs,
+    maxContextTokens: overrides.maxContextTokens ??
+      (process.env.PITH_WIKI_MAX_CONTEXT_TOKENS ? Number(process.env.PITH_WIKI_MAX_CONTEXT_TOKENS) : undefined) ??
+      file.maxContextTokens ?? DEFAULTS.maxContextTokens,
     maxSteps:
       overrides.maxSteps ??
       parsePositiveIntEnv(process.env.PITH_WIKI_MAX_STEPS) ??
@@ -619,6 +666,7 @@ export function loadConfigFromEnv(overrides: ConfigOverrides = {}): Config {
     // 路径里的 ~/ 在 schema parse 之后再展开（loadConfig 末尾统一处理）。
     watchDirs: overrides.watchDirs ?? file.watchDirs ?? [],
     watchAutoStart: overrides.watchAutoStart ?? file.watchAutoStart ?? DEFAULTS.watchAutoStart,
+    notifications: overrides.notifications ?? file.notifications,
     // 默认放在 <wikiRoot>/output/transcripts/：raw transcripts 和 digest 条目共享 wiki 树根。
     // scanAll 递归扫描，子目录挡不住——这个路径会作为 ignoredDirs 传给 LibraryService 显式跳过。
     outputDir: path.resolve(
@@ -662,6 +710,7 @@ export function loadConfigFromEnv(overrides: ConfigOverrides = {}): Config {
     hydrationProvider: file.hydrationProvider,
     reviewProvider: file.reviewProvider,
     secrets: file.secrets ?? {},
+    telemetry: file.telemetry,
   };
 
   const parsed = ConfigSchema.parse(merged);
@@ -757,14 +806,16 @@ export function applyActiveProvider(parsed: Config): Config {
 
 /**
  * 选水合用的 provider entry：显式 `hydrationProvider` > 第一个 openai 类 provider。
- * 都没有 → undefined（调用方回退到顶层 config，即 v0 单 provider 行为）。
+ * 都没有 → undefined。显式选择无效时报错，不偷偷使用其他 provider。
  * 委托型 CLI（claude-code/codex/pi）永不入选（它们不能做批量 JSON 水合）。
  */
 export function pickHydrationProvider(config: Config): ProviderConfig | undefined {
   const isOpenai = (e: ProviderConfig) => (e.kind ?? 'openai') === 'openai';
   if (config.hydrationProvider) {
     const e = config.providers[config.hydrationProvider];
-    if (e && isOpenai(e)) return e;
+    if (!e) throw new Error(`Wiki provider "${config.hydrationProvider}" not found in providers map.`);
+    if (!isOpenai(e)) throw new Error(`Wiki provider "${config.hydrationProvider}" must be an OpenAI-compatible API provider.`);
+    return e;
   }
   for (const e of Object.values(config.providers)) {
     if (isOpenai(e)) return e;
@@ -772,8 +823,18 @@ export function pickHydrationProvider(config: Config): ProviderConfig | undefine
   return undefined;
 }
 
+/** Resolve Wiki generation independently from chat; preserve legacy Auto routing. */
+export function resolveHydrationConfig(config: Config): Config {
+  if (!config.hydrationProvider && config.providerKind === 'openai') return config;
+  const entry = pickHydrationProvider(config);
+  if (!entry) throw new Error('No API provider available for Wiki generation. Configure a Wiki model in settings.');
+  const resolved = resolveProviderEntry(entry);
+  const name = config.hydrationProvider || Object.entries(config.providers).find(([, value]) => value === entry)?.[0];
+  return { ...config, ...resolved, activeProvider: name, providerKind: 'openai', transport: resolved.transport ?? 'openai' };
+}
+
 export function ensureWikiRoot(config: Config): void {
-  fs.mkdirSync(config.wikiRoot, { recursive: true });
+  if (!config.readOnly) fs.mkdirSync(config.wikiRoot, { recursive: true });
 }
 
 export function ensureHistoryDir(config: Config): void {

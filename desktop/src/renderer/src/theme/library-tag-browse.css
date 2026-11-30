@@ -1,0 +1,6 @@
+.lb-tag-bar{padding:10px 12px 6px;flex:none}
+.lb-tag-filter-count{padding:2px 16px 8px;color:var(--text-secondary);font-size:11px;flex:none}
+.lb-item.lb-filtered-file{height:62px;min-height:62px;box-sizing:border-box}
+.lb-tag-filter-empty-actions{display:flex;flex-wrap:wrap;justify-content:center;gap:8px}
+.lb-tag-filter-empty-actions button{border:1px solid var(--separator);border-radius:var(--radius-xs);background:var(--surface-card);color:var(--text-secondary);padding:6px 10px;font:inherit;font-size:12px;cursor:pointer}
+.lb-tag-filter-empty-actions button:hover{background:var(--surface-hover);color:var(--text-primary)}

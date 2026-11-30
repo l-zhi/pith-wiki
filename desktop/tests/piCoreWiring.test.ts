@@ -32,10 +32,6 @@ const echoTool: AnyToolDef = {
 
 describe('toToolSpecs', () => {
   it('保留名字/描述并把 zod 转成 JSON Schema（用真实的核心工具，走生产同一条路）', () => {
-    // 注意：必须用**核心层**的工具做这条断言。`toolsForOpenAI` 的手写转换器靠
-    // `instanceof z.ZodObject` 判类型，而 desktop 有自己的一份 zod 副本 —— 用测试里
-    // 现造的 zod schema 会因为跨副本 instanceof 失败而退化成 `{}`。生产路径上工具
-    // 全部来自核心层（ALL_TOOLS + core 造的 extraTools），与 toolsForOpenAI 同一份 zod。
     const wikiList = ALL_TOOLS.find((t) => t.name === 'wiki_list')!;
     const [spec] = toToolSpecs([wikiList], fakeCtx());
     expect(spec.name).toBe('wiki_list');

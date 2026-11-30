@@ -1,8 +1,9 @@
 import { ID_RE } from '../wiki/types.js';
-import { nextFireAfter } from './cron.js';
+import { nextFireAfter, latestFireBetween, isValidTimeZone, systemTimeZone } from './cron.js';
 import { ScheduleStore } from './store.js';
 import {
   pushRun,
+  scheduleTimeZone,
   ScheduledTaskSchema,
   type RunRecord,
   type RunStatus,
@@ -37,6 +38,17 @@ export interface DueDecision {
   action: 'run' | 'skip';
   status: RunStatus; // run → 'ok' | 'catchUp'；skip → 'skipped'
   fireTime: string; // ISO，写入 lastFiredAt
+}
+
+/** Six local-calendar weeks, including the adjacent days visible in the month view. */
+export function scheduleCalendarWindow(month: string): { start: Date; end: Date } {
+  const match = /^(\d{4})-(0[1-9]|1[0-2])$/.exec(month);
+  if (!match || Number(match[1]) < 1000) throw new Error('invalid calendar month (YYYY-MM)');
+  const start = new Date(Number(match[1]), Number(match[2]) - 1, 1);
+  start.setDate(1 - start.getDay());
+  const end = new Date(start);
+  end.setDate(end.getDate() + 42);
+  return { start, end };
 }
 
 export class ScheduleNotFoundError extends Error {
@@ -80,7 +92,7 @@ export class ScheduleService {
         id: createdId,
         input: input.input,
         title: input.title,
-        schedule: input.schedule,
+        schedule: input.schedule.kind === 'cron' ? { ...input.schedule, timeZoneMode: 'iana' } : input.schedule,
         enabled: input.enabled ?? true,
         catchUp: input.catchUp ?? true,
         requireApproval: input.requireApproval ?? false,
@@ -96,8 +108,7 @@ export class ScheduleService {
   }
 
   /**
-   * 更新可变字段（input/title/schedule/enabled/catchUp）。改 schedule 会清空
-   * lastFiredAt，让新调度从头算下一次触发。未知 id 抛 ScheduleNotFoundError。
+   * 修改调度从保存时刻向前执行；仅保存相同规则不重置游标或改变旧时区模式。
    */
   update(
     id: string,
@@ -117,8 +128,21 @@ export class ScheduleService {
       if (patch.requireApproval !== undefined) task.requireApproval = patch.requireApproval;
       if (patch.review !== undefined) task.review = patch.review;
       if (patch.schedule !== undefined) {
-        task.schedule = patch.schedule;
-        task.lastFiredAt = undefined; // 调度变了，重新算触发
+        const next = { ...patch.schedule };
+        if (next.kind === 'cron' && next.timeZoneMode === undefined) {
+          const previous = task.schedule;
+          if (previous.kind !== 'cron' || previous.tz !== next.tz) next.timeZoneMode = 'iana';
+          else if (previous.timeZoneMode) next.timeZoneMode = previous.timeZoneMode;
+        }
+        const previous = task.schedule;
+        const changed = previous.kind !== next.kind || (previous.kind === 'once' && next.kind === 'once'
+          ? new Date(previous.at).getTime() !== new Date(next.at).getTime()
+          : previous.kind === 'cron' && next.kind === 'cron' &&
+            (previous.expr.trim().replace(/\s+/g, ' ') !== next.expr.trim().replace(/\s+/g, ' ') ||
+             scheduleTimeZone(previous) !== scheduleTimeZone(next)));
+        // Keep the durable occurrence key stable for equivalent saves (including whitespace).
+        task.schedule = changed ? next : previous;
+        if (changed) task.lastFiredAt = now.toISOString();
       }
       task.updatedAt = now.toISOString();
       // 重新校验（schedule/input 可能非法）
@@ -147,6 +171,14 @@ export class ScheduleService {
     });
   }
 
+  /** Called only after the occurrence is durably queued; retrying this acknowledgement is safe. */
+  markEnqueued(id: string, fireTime: string, taskCreatedAt: string, scheduleKey: string): void {
+    const task = this.get(id);
+    if (!task || task.createdAt !== taskCreatedAt || JSON.stringify(task.schedule) !== scheduleKey ||
+      (task.lastFiredAt && task.lastFiredAt >= fireTime)) return;
+    mutateTask(this.store, id, current => { current.lastFiredAt = fireTime; });
+  }
+
   /** 写入本次 tick 时刻（启动补跑据此判定停机窗口）。 */
   markTick(now = new Date()): void {
     this.store.mutate((state) => {
@@ -161,7 +193,42 @@ export class ScheduleService {
       const at = new Date(task.schedule.at);
       return at.getTime() > after.getTime() ? at : null;
     }
-    return nextFireAfter(task.schedule.expr, after);
+    return nextFireAfter(task.schedule.expr, after, scheduleTimeZone(task.schedule));
+  }
+
+  /** One future marker per task per displayed local day, at that day's first fire.
+   * Jump over the rest of the day so minute-level rules cannot exhaust a global cap.
+   * This is only a projection: it never changes execution, cursors or run records.
+   */
+  calendarFires(task: ScheduledTask, month: string, now = new Date()): string[] {
+    const { start, end } = scheduleCalendarWindow(month);
+    if (!task.enabled || end <= now) return [];
+    let cursor = new Date(Math.max(now.getTime(), start.getTime() - 1));
+    const fires: string[] = [];
+    while (cursor < end) {
+      const next = this.nextFire(task, cursor);
+      if (!next || next >= end) break;
+      fires.push(next.toISOString());
+      const nextDay = new Date(next);
+      nextDay.setHours(24, 0, 0, 0);
+      cursor = new Date(nextDay.getTime() - 1);
+    }
+    return fires;
+  }
+
+  /** Read-only migration comparison; never upgrades a legacy rule on read. */
+  timeZonePreview(task: ScheduledTask, after = new Date()) {
+    if (task.schedule.kind !== 'cron') return undefined;
+    const legacy = task.schedule.timeZoneMode !== 'iana';
+    return {
+      legacy,
+      effectiveTimeZone: scheduleTimeZone(task.schedule) ?? systemTimeZone(),
+      declaredTimeZone: task.schedule.tz,
+      currentNextFire: this.nextFire(task, after)?.toISOString() ?? null,
+      declaredNextFire: isValidTimeZone(task.schedule.tz)
+        ? nextFireAfter(task.schedule.expr, after, task.schedule.tz)?.toISOString() ?? null : null,
+      validDeclaredTimeZone: isValidTimeZone(task.schedule.tz),
+    };
   }
 
   /**
@@ -212,16 +279,7 @@ export class ScheduleService {
       if (!task.lastFiredAt && at.getTime() <= now.getTime()) return at;
       return null;
     }
-    // cron：找 (since, now] 内最近一次触发（折叠多次错过为一次）
-    let cursor = since;
-    let last: Date | null = null;
-    for (;;) {
-      const next = nextFireAfter(task.schedule.expr, cursor);
-      if (!next || next.getTime() > now.getTime()) break;
-      last = next;
-      cursor = next;
-    }
-    return last;
+    return latestFireBetween(task.schedule.expr, since, now, scheduleTimeZone(task.schedule));
   }
 }
 

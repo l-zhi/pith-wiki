@@ -18,21 +18,23 @@ const params = z.object({
   force: z
     .boolean()
     .default(false)
-    .describe('If true, re-enqueue already-completed files (resets attempts).'),
+    .describe('If true, retry failed file jobs. Completed, active, paused, cancelled and uncertain jobs are preserved; review uncertain jobs in the dashboard.'),
   converter: z
     .string()
     .optional()
     .describe(
-      'Force a specific converter name (e.g. "pdf-parse"). Bypasses extension-based resolution. Run wiki_query with /converters or check pith-wiki converters for registered names.',
+      'Use a specific registered converter instead of extension-based resolution. Omit to select automatically; an unknown name returns the available names.',
     ),
 });
 
 export const wikiQueueAddTool: ToolDef<typeof params> = {
   name: 'wiki_queue_add',
   description:
-    'Enqueue one or more files for the persistent ingest queue. Returns the per-file enqueue outcome (added/reset/skipped). The actual hydration happens later when `pith-wiki queue run` is started.',
+    'Enqueue files for background processing in the desktop app. Returns counts and task IDs for added, retried or preserved jobs. Existing Wiki is reused; force only retries failed jobs and never authorizes regeneration.',
   parameters: params,
   handler: async (args, ctx) => {
+    ctx.signal?.throwIfAborted();
+    if (ctx.config.readOnly) return { ok: false, error: 'Writes are disabled (read-only mode).' };
     if (args.files.length === 0) {
       return { ok: false, error: 'files array is empty' };
     }
@@ -65,9 +67,6 @@ export const wikiQueueAddTool: ToolDef<typeof params> = {
       };
     }
 
-    ensureQueueDirs(ctx.config);
-    const store = new QueueStore(ctx.config.queueStatePath);
-
     // 如果用户显式给了 converter 名，先校验它存在于 ToolContext 注册表里——
     // 让错误尽早暴露，而不是等 worker 起来再 dead 掉所有 job。
     if (args.converter && !ctx.converterRegistry.has(args.converter)) {
@@ -77,6 +76,9 @@ export const wikiQueueAddTool: ToolDef<typeof params> = {
         registered: ctx.converterRegistry.names(),
       };
     }
+
+    ensureQueueDirs(ctx.config);
+    const store = new QueueStore(ctx.config.queueStatePath);
 
     let added = 0;
     let reset = 0;
@@ -103,13 +105,12 @@ export const wikiQueueAddTool: ToolDef<typeof params> = {
           added += 1;
           continue;
         }
-        if (args.force) {
+        if (args.force && existing.status === 'dead' && !existing.scheduled) {
           existing.status = 'pending';
           existing.attempts = 0;
           existing.lastError = undefined;
           existing.startedAt = undefined;
           existing.completedAt = undefined;
-          existing.finalEntryId = undefined;
           existing.nextEarliestRunAt = undefined;
           existing.force = true;
           if (args.converter) existing.converter = args.converter;
@@ -117,7 +118,7 @@ export const wikiQueueAddTool: ToolDef<typeof params> = {
             ts: new Date().toISOString(),
             jobId: id,
             kind: 'enqueued',
-            msg: 're-enqueued via force=true',
+            msg: 'failed file job retried via force=true',
           });
           enqueuedIds.push(id);
           reset += 1;
@@ -136,7 +137,7 @@ export const wikiQueueAddTool: ToolDef<typeof params> = {
       outOfSandbox,
       enqueuedIds,
       hint:
-        'Run `pith-wiki queue run` (in a separate terminal or after this REPL session) to process the queue.',
+        'Tasks run while the desktop app is open and background processing is enabled. Check progress in Dashboard or with wiki_queue_status.',
     };
   },
 };

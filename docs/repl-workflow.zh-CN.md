@@ -1,3 +1,5 @@
+> Historical CLI documentation: the current branch has retired the terminal UI. See [current source setup](install.zh-CN.md) and [refactor progress](refactor-progress.md). Existing installed releases and user data are unchanged.
+
 # REPL 工作流
 
 > English version → [repl-workflow.md](./repl-workflow.md)
@@ -39,9 +41,10 @@ pith-wiki --no-auto-queue
 pith-wiki queue run
 ```
 
+所有通过新版 QueueStore 的修改都会在短期 `state.json.write-lock` 内完成读取、修改和发布，防止外部入队与 worker 更新互相覆盖。竞争等待最多 2 秒，超时明确报错；不能在修改回调中嵌套修改。锁只在确认拥有进程已退出时回收，PID 存活但卡住时不会按时间强抢。锁异常先检查，不要删除仍有进程使用的锁。此机制面向本机文件系统，不把旧版程序、直接编辑文件或网络共享目录视为协调写入者。
+
 **崩溃恢复**：worker 异常退出（kill -9 / 断电）时，`state.json` 上残留的
-`running` job 会在下次 `queue run` 启动时被自动重置为 `pending`，attempts 不变；
-锁文件中的 pid 已不存在时也会被自动接管。
+`running` 文件任务会在下次启动时先核对已有 Wiki：可以唯一定位则复用并结束任务；无法确认时进入 `needs_attention`，不自动调用模型。失败次数和累计尝试记录保留；定时任务结果不明时也不自动重跑。请在桌面仪表盘核对资料、会话和日志后选择“核对后重试”，或结束任务。`queue add --force` 和普通 `queue retry` 仅重试明确失败的文件任务，不能绕过核对或重置已完成任务。锁文件中的 pid 已不存在时也会被自动接管。
 
 ---
 
@@ -148,7 +151,7 @@ pith-wiki
                                   # 同时底部 worker 数字一直在跳
 > /digest                         # 这一轮的精华灌回 wiki，下次能查到
 
-# 3. 退出 REPL（worker 跟着停；在飞 hydrate 下次启动崩溃恢复路径捡回来）
+# 3. 退出 REPL（worker 跟着停止；异常退出留下的任务按上面的核对流程恢复）
 > /exit
 
 # 4. 复盘：output/transcripts/ 里就是今天对话的完整 markdown

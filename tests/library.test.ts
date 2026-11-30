@@ -508,7 +508,7 @@ describe('LibraryService — index.json 持久化', () => {
     };
   }
 
-  it('flushIndex 后磁盘上出现 index.json，version=2，含 collectionMtimes', () => {
+  it('flushIndex 后磁盘上出现 index.json，version=3，含 collectionFingerprints', () => {
     const lib = new LibraryService(tmpDir, { persistDelayMs: 60_000 });
     lib.put(makeEntry({ id: 'a', title: 'Alpha' }));
     lib.put(makeEntry({ id: 'b', title: 'Beta', collection: 'reading' }));
@@ -518,13 +518,13 @@ describe('LibraryService — index.json 持久化', () => {
     const file = path.join(tmpDir, 'index.json');
     expect(fs.existsSync(file)).toBe(true);
     const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
-    expect(parsed.version).toBe(2);
+    expect(parsed.version).toBe(3);
     expect(parsed.entries).toHaveLength(2);
     const ids = (parsed.entries as Entry[]).map((e) => e.id).sort();
     expect(ids).toEqual(['a', 'b']);
     // collectionMtimes 应覆盖两个 collection，且为正数 mtime
-    expect(Object.keys(parsed.collectionMtimes).sort()).toEqual(['reading', 'tech']);
-    expect(parsed.collectionMtimes.tech).toBeGreaterThan(0);
+    expect(Object.keys(parsed.collectionFingerprints).sort()).toEqual(['reading', 'tech']);
+    expect(parsed.collectionFingerprints.tech).toMatch(/^[a-f0-9]{64}$/);
   });
 
   it('第二个实例直接从 index.json 读 entries，跳过 scanAll', () => {
@@ -628,15 +628,13 @@ describe('LibraryService — index.json 持久化', () => {
       path.join(tmpDir, 'tech', 'real.md'),
       '---\nid: real\ntitle: Real\nupdated: 2026-04-30T00:00:00Z\nsource:\n  type: inline\n---\n# Real\nbody\n',
     );
-    fs.writeFileSync(
-      path.join(tmpDir, 'index.json'),
-      JSON.stringify({
-        version: 2,
-        savedAt: new Date().toISOString(),
-        collectionMtimes: { tech: fs.statSync(path.join(tmpDir, 'tech')).mtimeMs },
-        entries: [{ id: 'broken' /* 缺 title 等必填 */ }],
-      }),
-    );
+    const baseline = new LibraryService(tmpDir, { persistDelayMs: 60_000 });
+    baseline.list();
+    baseline.flushIndex();
+    const cacheFile = path.join(tmpDir, 'index.json');
+    const cache = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
+    cache.entries = [{ id: 'broken' }];
+    fs.writeFileSync(cacheFile, JSON.stringify(cache));
 
     const lib = new LibraryService(tmpDir, { persistDelayMs: 60_000 });
     const got = lib.list();

@@ -171,6 +171,7 @@ export function Card({
 /* ───────── Button ───────── */
 
 export function Button({
+  type = 'button',
   children,
   variant = 'secondary',
   size = 'md',
@@ -180,7 +181,10 @@ export function Button({
   fullWidth = false,
   onClick,
   style = {},
+  ...attributes
 }: {
+  type?: 'button' | 'submit' | 'reset';
+  id?: string;
   children?: React.ReactNode;
   variant?: 'primary' | 'secondary' | 'ghost' | 'destructive';
   size?: 'sm' | 'md' | 'lg';
@@ -190,7 +194,7 @@ export function Button({
   fullWidth?: boolean;
   onClick?: () => void;
   style?: React.CSSProperties;
-}) {
+} & React.AriaAttributes) {
   const [hover, setHover] = React.useState(false);
   const [active, setActive] = React.useState(false);
   const heights = { sm: 'var(--control-h-sm)', md: 'var(--control-h-md)', lg: 'var(--control-h-lg)' };
@@ -219,7 +223,8 @@ export function Button({
   };
   return (
     <button
-      type="button"
+      {...attributes}
+      type={type}
       disabled={disabled}
       onClick={onClick}
       onMouseEnter={() => setHover(true)}
@@ -267,11 +272,13 @@ export function IconButton({
   children,
   title,
   onClick,
+  disabled = false,
   style = {},
 }: {
   children: React.ReactNode;
   title?: string;
   onClick?: () => void;
+  disabled?: boolean;
   style?: React.CSSProperties;
 }) {
   const [hover, setHover] = React.useState(false);
@@ -279,6 +286,8 @@ export function IconButton({
     <button
       type="button"
       title={title}
+      aria-label={title}
+      disabled={disabled}
       onClick={onClick}
       onMouseEnter={() => setHover(true)}
       onMouseLeave={() => setHover(false)}
@@ -289,9 +298,10 @@ export function IconButton({
         width: 30,
         height: 30,
         border: 'none',
-        cursor: 'pointer',
+        cursor: disabled ? 'default' : 'pointer',
+        opacity: disabled ? 0.45 : 1,
         borderRadius: 'var(--radius-sm)',
-        background: hover ? 'var(--surface-hover)' : 'transparent',
+        background: hover && !disabled ? 'var(--surface-hover)' : 'transparent',
         color: 'var(--text-secondary)',
         transition: 'background var(--dur-fast) var(--ease-standard)',
         ...style,
@@ -453,6 +463,7 @@ export function SegmentedControl({
           <button
             key={o.value}
             type="button"
+            aria-pressed={selected}
             onClick={() => onChange?.(o.value)}
             style={{
               position: 'relative',
@@ -484,11 +495,13 @@ export function SegmentedControl({
 
 export function Switch({
   checked,
+  label,
   onChange,
   tone = 'done',
   disabled = false,
 }: {
   checked: boolean;
+  label?: string;
   onChange?: (v: boolean) => void;
   tone?: 'done' | 'accent';
   disabled?: boolean;
@@ -498,6 +511,7 @@ export function Switch({
     <button
       type="button"
       role="switch"
+      aria-label={label}
       aria-checked={checked}
       disabled={disabled}
       onClick={() => onChange?.(!checked)}
@@ -538,6 +552,7 @@ export function SidebarItem({
   icon,
   children,
   count,
+  title,
   selected = false,
   dotTone,
   iconTone,
@@ -547,6 +562,7 @@ export function SidebarItem({
   icon?: React.ReactNode;
   children: React.ReactNode;
   count?: number | null;
+  title?: string;
   selected?: boolean;
   dotTone?: string;
   /** 非选中态下图标的强调色（如 output collection 用 amber 区分于普通 folder）。选中态恒用 on-accent。 */
@@ -558,6 +574,8 @@ export function SidebarItem({
   return (
     <button
       type="button"
+      title={title}
+      aria-current={selected ? 'page' : undefined}
       onClick={onClick}
       onContextMenu={onContextMenu}
       onMouseEnter={() => setHover(true)}
@@ -653,23 +671,14 @@ export function EntryListItem({
 }) {
   const [hover, setHover] = React.useState(false);
   return (
-    <button
-      type="button"
-      onClick={onClick}
-      onMouseEnter={() => setHover(true)}
-      onMouseLeave={() => setHover(false)}
-      style={{
-        display: 'block',
-        width: '100%',
-        textAlign: 'left',
-        border: 'none',
-        cursor: 'pointer',
-        padding: '12px 14px',
-        borderRadius: 'var(--radius-md)',
+    <div onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)}
+      style={{ display: 'flex', width: '100%', borderRadius: 'var(--radius-md)',
         background: selected ? 'var(--surface-selected)' : hover ? 'var(--surface-hover)' : 'transparent',
-        transition: 'background var(--dur-fast) var(--ease-standard)',
-      }}
-    >
+        transition: 'background var(--dur-fast) var(--ease-standard)' }}>
+    <button type="button" onClick={onClick} aria-label={title} aria-current={selected ? true : undefined}
+      style={{ display: 'block', flex: 1, minWidth: 0, textAlign: 'left', border: 'none', cursor: 'pointer',
+        padding: '12px 14px', borderRadius: 'var(--radius-md)', background: 'transparent' }}>
+
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 3 }}>
         {icon && (
           <span style={{ display: 'inline-flex', flex: 'none', color: selected ? 'var(--accent)' : 'var(--text-tertiary)' }}>
@@ -691,7 +700,6 @@ export function EntryListItem({
         >
           {title}
         </span>
-        {trailing}
         {updated && <span style={{ fontSize: 'var(--text-caption)', color: 'var(--text-quaternary)', flex: 'none' }}>{updated}</span>}
       </div>
       {summary && (
@@ -718,6 +726,8 @@ export function EntryListItem({
         </div>
       )}
     </button>
+    {trailing && <div style={{ flex: 'none', display: 'flex', alignItems: 'flex-start', padding: '12px 12px 0 0' }}>{trailing}</div>}
+    </div>
   );
 }
 
@@ -830,6 +840,7 @@ export function TokenMeter({
 /* ───────── ToolApprovalCard ───────── */
 
 export function ToolApprovalCard({
+  kind = 'exec',
   path = '',
   preview = '',
   decided = null,
@@ -837,6 +848,7 @@ export function ToolApprovalCard({
   onAlways,
   onDeny,
 }: {
+  kind?: 'exec' | 'mcp';
   path?: string;
   preview?: string;
   decided?: 'yes' | 'no' | 'always' | null;
@@ -846,7 +858,7 @@ export function ToolApprovalCard({
 }) {
   const { t } = useTranslation();
   const accent = 'var(--status-running)';
-  const title = t('approval.execTitle');
+  const title = t(kind === 'mcp' ? 'approval.mcpTitle' : 'approval.execTitle');
   return (
     <div
       style={{
@@ -915,9 +927,9 @@ export function ToolApprovalCard({
           <Button variant="primary" size="sm" onClick={onApprove}>
             {t('approval.approve')}
           </Button>
-          <Button variant="secondary" size="sm" onClick={onAlways}>
+          {kind !== 'mcp' && <Button variant="secondary" size="sm" onClick={onAlways}>
             {t('approval.always')}
-          </Button>
+          </Button>}
           <Button variant="ghost" size="sm" onClick={onDeny} style={{ marginLeft: 'auto', color: 'var(--status-dead)' }}>
             {t('approval.deny')}
           </Button>

@@ -208,3 +208,32 @@ body`,
     expect(warnings.length).toBeGreaterThan(0);
   });
 });
+
+
+it('does not send an already-cancelled HTTP request', async () => {
+  const { calls } = stubFetch();
+  const ctx = makeCtx(registryWith([bearer('example.com')])); ctx.signal = AbortSignal.abort();
+  expect(await run({ url: 'https://example.com/data', method: 'GET' }, ctx)).toMatchObject({ ok: false, error: expect.stringContaining('cancelled') });
+  expect(calls).toEqual([]);
+});
+
+it.each(['request', 'body'])('cancels HTTP during %s without reporting a timeout', async phase => {
+  const ctx = makeCtx(registryWith([bearer('example.com')]));
+  const controller = new AbortController(); ctx.signal = controller.signal;
+  let transportSignal: AbortSignal | undefined;
+  let reached = false;
+  const wait = () => new Promise((_resolve, reject) => {
+    reached = true;
+    transportSignal!.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')), { once: true });
+  });
+  vi.stubGlobal('fetch', vi.fn((_url, init) => {
+    transportSignal = init.signal;
+    return phase === 'request' ? wait() : Promise.resolve({ ok: true, status: 200, url: 'https://example.com/data', text: wait });
+  }));
+  const pending = run({ url: 'https://example.com/data', method: 'GET' }, ctx);
+  await vi.waitFor(() => expect(reached).toBe(true)); controller.abort();
+  // The local deadline bounds failures of cancellation without waiting 30 seconds.
+  let result: HttpRequestResult | undefined; const observed = pending.then(value => { result = value; });
+  await vi.waitFor(() => expect(result).toMatchObject({ ok: false, error: expect.stringContaining('cancelled') }), { timeout: 500 });
+  await observed; expect(transportSignal?.aborted).toBe(true); expect(result?.timedOut).not.toBe(true);
+});

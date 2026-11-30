@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { ID_RE, SubpathSchema } from '../wiki/types.js';
-import { isValidCron } from './cron.js';
+import { isValidCron, isValidTimeZone } from './cron.js';
 
 /**
  * 定时任务的 schema、序列化、原子 IO —— 与 src/wiki/queue/state.ts 同构
@@ -13,13 +13,12 @@ import { isValidCron } from './cron.js';
 
 export const SCHEDULE_STATE_VERSION = 1 as const;
 
-/** 每任务保留的 run 历史上限（环形截断，防 state.json 无界增长）。 */
-export const RUN_HISTORY_CAP = 50;
-
 export const RunStatusSchema = z.enum(['ok', 'failed', 'skipped', 'catchUp']);
 export type RunStatus = z.infer<typeof RunStatusSchema>;
 
 export const RunRecordSchema = z.object({
+  /** Human verification annotates, rather than replaces, the execution outcome. */
+  verifiedAt: z.string().optional(),
   runId: z.string().min(1),
   /** 本次触发新开的 session id（可在 ChatPane 打开回看）。skipped 的 run 无 session → 空串。 */
   sessionId: z.string(),
@@ -28,7 +27,7 @@ export const RunRecordSchema = z.object({
   /** final answer 的截断预览（状态面板用）。 */
   preview: z.string().optional(),
   error: z.string().optional(),
-});
+}).passthrough();
 export type RunRecord = z.infer<typeof RunRecordSchema>;
 
 /** 一次性：绝对时刻跑一次。 */
@@ -37,17 +36,22 @@ const OnceScheduleSchema = z.object({
   at: z.string().datetime({ offset: true }).or(z.string().datetime()),
 });
 
-/** 周期：5 字段 cron + 时区（v1 tz 仅元数据，求值按本机本地时区）。 */
+/** 周期：未标注模式的旧任务继续按本地时间；新任务显式使用 IANA 时区。 */
 const CronScheduleSchema = z.object({
   kind: z.literal('cron'),
   expr: z.string().refine(isValidCron, { message: 'invalid 5-field cron expression' }),
   tz: z.string().min(1),
+  timeZoneMode: z.enum(['local', 'iana']).optional(),
 });
 
 export const ScheduleSpecSchema = z.discriminatedUnion('kind', [
   OnceScheduleSchema,
   CronScheduleSchema,
-]);
+]).superRefine((spec, ctx) => {
+  if (spec.kind === 'cron' && spec.timeZoneMode === 'iana' && !isValidTimeZone(spec.tz)) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['tz'], message: 'invalid IANA time zone' });
+  }
+});
 export type ScheduleSpec = z.infer<typeof ScheduleSpecSchema>;
 
 export const ScheduledTaskSchema = z.object({
@@ -69,16 +73,13 @@ export const ScheduledTaskSchema = z.object({
    * failed —— 给做敏感操作、希望「跑前我确认一下」的任务用。`.default` 让旧状态文件兼容。
    */
   requireApproval: z.boolean().default(false),
-  /**
-   * 输出前审稿：为 true 时该任务的会话以审稿模式运行（writer→reviewer→修订 闭环）。
-   * 给日报等自动写作用，让输出先过审再定稿。`.default` 让旧状态文件兼容。
-   */
+  /** Legacy metadata retained for existing state files; no automatic review execution. */
   review: z.boolean().default(false),
   lastFiredAt: z.string().optional(),
   runs: z.array(RunRecordSchema),
   createdAt: z.string(),
   updatedAt: z.string(),
-});
+}).passthrough();
 export type ScheduledTask = z.infer<typeof ScheduledTaskSchema>;
 
 export const ScheduleStateSchema = z.object({
@@ -86,17 +87,22 @@ export const ScheduleStateSchema = z.object({
   tasks: z.record(z.string(), ScheduledTaskSchema),
   /** 上次 tick 时刻（启动时据此算关机期间错过的触发）。 */
   lastTickAt: z.string().optional(),
-});
+}).passthrough();
 export type ScheduleState = z.infer<typeof ScheduleStateSchema>;
 
 export function emptyScheduleState(): ScheduleState {
   return { version: SCHEDULE_STATE_VERSION, tasks: {} };
 }
 
-/** 在任务的 runs 尾部追加并维持 RUN_HISTORY_CAP 环形截断。直接 mutate。 */
+/** Idempotent history projection. Normal execution/reconciliation must never
+ * prune prior runs or discard opaque metadata retained from an older version. */
 export function pushRun(task: ScheduledTask, run: RunRecord): void {
-  task.runs.push(run);
-  if (task.runs.length > RUN_HISTORY_CAP) {
-    task.runs.splice(0, task.runs.length - RUN_HISTORY_CAP);
-  }
+  const existing = task.runs.findIndex(item => item.runId === run.runId);
+  if (existing >= 0) task.runs[existing] = { ...task.runs[existing], ...run };
+  else task.runs.push(run);
+}
+
+/** Undefined deliberately selects the old evaluator, not the stored metadata zone. */
+export function scheduleTimeZone(schedule: ScheduleSpec): string | undefined {
+  return schedule.kind === 'cron' && schedule.timeZoneMode === 'iana' ? schedule.tz : undefined;
 }

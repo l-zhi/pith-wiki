@@ -101,12 +101,14 @@ describe('ConverterRegistry', () => {
 });
 
 describe('内置 passthrough 转换器', () => {
-  it('markdown-passthrough utf8 解码 + 含中文', async () => {
+  it('markdown-passthrough preserves long Chinese text and tables exactly', async () => {
+    const raw = '# 中文长文 🌱\r\n\r\n| 项目 | 数值 |\r\n| --- | --- |\r\n| 鹿鸣台 | 42 |\r\n'
+      + '长段落保留原来的换行、链接 [来源](../原文.md) 与标点。\r\n'.repeat(3000);
     const out = await markdownPassthrough.convert(
-      { filePath: '/x.md', bytes: Buffer.from('# 标题\n正文', 'utf8') },
+      { filePath: '/x.md', bytes: Buffer.from(raw, 'utf8') },
       {},
     );
-    expect(out.content).toBe('# 标题\n正文');
+    expect(out.content).toBe(raw);
   });
 
   it('text-passthrough 同上', async () => {
@@ -131,12 +133,7 @@ describe('html-turndown', () => {
 });
 
 describe('pdf-parse', () => {
-  it('能从最小 PDF 抽出文字 + meta.pages', async () => {
-    // 最小 PDF：一页"Hello PDF"。生成一个临时 PDF 字节串。
-    // 这里用 pdf-lib 之类太重；改写最小手工 PDF（pdf-parse v2 能解析）。
-    // 直接读 npm 包内 demo 文件更可靠：但 pdf-parse v2 没自带 sample。
-    // 替代方案：跳过此用例，给 PDF 真实在 e2e 里手动验。
-    // 下面简单的"非法 PDF"会被 pdf-parse 拒绝，足以验证错误路径。
+  it('rejects invalid PDF bytes (real page extraction is covered by pdf-pages.test.ts)', async () => {
     await expect(
       pdfParseConverter.convert(
         { filePath: '/x.pdf', bytes: Buffer.from('not a pdf') },

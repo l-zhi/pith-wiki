@@ -1,138 +1,114 @@
-import PQueue from 'p-queue';
+import crypto from 'node:crypto';
+import { scheduleTimeZone } from '@core/schedule/types.js';
 import type { ScheduleService } from '@core/schedule/service.js';
-import type { RunRecord } from '@core/schedule/types.js';
-import type { SessionManager } from './sessionManager.js';
+import type { QueueStore } from '@core/wiki/queue/store.js';
+import { settleLegacyScheduledFailures } from '@core/wiki/queue/control.js';
+import { pushEvent, type QueueJob } from '@core/wiki/queue/state.js';
 import type { EngineEvent } from '../shared/protocol.js';
 import { resolveDatePlaceholders } from '../shared/placeholders.js';
 
-/**
- * Scheduler —— 桌面 engine 内的定时任务触发宿主（ADR：宿主=桌面 engine）。
- *
- * 语义（见 docs/PRD-schedule.md）：
- *   - 30s tick：computeDue(now) → markTick(now)。先算后标，停机窗口才判得出。
- *   - 触发串行：所有 run 经一个 p-queue(concurrency=1)，一次只跑一个 agent。
- *   - 同任务正在跑时，本拍对它的决策直接忽略（不记录、不推进 lastFiredAt）——
- *     运行结束后 recordRun 推进 lastFiredAt，下拍自然 collapse 到最近 occurrence。
- *   - 启动即跑一拍：把关机期间错过的触发按 catch-up 规则补上。
- *   - App 关着不触发（utilityProcess 不在）——这是「开着才跑 + 启动补跑」的固有边界。
- */
-
-const TICK_MS = 30_000;
-let runSeq = 0;
-
+/** Timer only admits durable work. The existing queue worker owns execution. */
 export class Scheduler {
   private timer: ReturnType<typeof setInterval> | null = null;
-  private readonly queue = new PQueue({ concurrency: 1 });
-  private readonly inflight = new Set<string>();
-
   constructor(
     private readonly service: ScheduleService,
-    private readonly sessions: SessionManager,
-    private readonly emit: (evt: EngineEvent) => void,
-    private readonly onError: (msg: string) => void,
+    private readonly store: QueueStore,
+    private readonly emit: (event: EngineEvent) => void,
+    private readonly onError: (message: string) => void,
+    private readonly outputCollection = 'output',
   ) {}
 
   start(): void {
     if (this.timer) return;
-    // 启动即补跑一拍，再进入周期
     this.tick();
-    this.timer = setInterval(() => this.tick(), TICK_MS);
+    this.timer = setInterval(() => this.tick(), 30_000);
+  }
+  stop(): void { if (this.timer) clearInterval(this.timer); this.timer = null; }
+
+  runNow(taskId: string): string {
+    settleLegacyScheduledFailures(this.store);
+    const id = this.admit(taskId, new Date().toISOString(), 'ok', false);
+    this.emit({ kind: 'schedule.update' });
+    return id;
   }
 
-  /** 等待当前排队中的所有 run 跑完（测试用）。 */
-  async drain(): Promise<void> {
-    await this.queue.onIdle();
-  }
-
-  stop(): void {
-    if (this.timer) clearInterval(this.timer);
-    this.timer = null;
-    this.queue.clear();
-  }
-
-  /** 立即触发一次（Run now）：绕过调度判定，直接排队执行（不动 lastFiredAt）。 */
-  runNow(taskId: string): void {
-    const task = this.service.get(taskId);
-    if (!task) throw new Error(`task not found: ${taskId}`);
-    void this.enqueueRun(taskId, new Date().toISOString(), 'ok', /*advance*/ false);
-  }
-
-  /** 跑一拍调度（默认当前时刻；测试可注入 now）。public 以便测试直接驱动。 */
-  tick(now: Date = new Date()): void {
-    let due;
+  tick(now = new Date()): void {
     try {
-      due = this.service.computeDue(now);
-      this.service.markTick(now);
-    } catch (err) {
-      this.onError(`schedule tick failed: ${(err as Error).message}`);
-      return;
-    }
-    for (const d of due) {
-      if (this.inflight.has(d.taskId)) continue; // 同任务在跑 → 本拍忽略
-      if (d.action === 'skip') {
-        this.recordSkip(d.taskId, d.fireTime);
-        continue;
+      settleLegacyScheduledFailures(this.store);
+      // Repair a crash between queue commit and schedule acknowledgement/history commit.
+      for (const job of Object.values(this.store.load().jobs)) this.reconcile(job);
+      const active = new Set(Object.values(this.store.load().jobs)
+        .filter(job => job.scheduled && ['pending', 'paused', 'running'].includes(job.status))
+        .map(job => `${job.scheduled!.taskId}:${job.scheduled!.taskCreatedAt}`));
+      for (const due of this.service.computeDue(now)) {
+        // Only live work blocks overlap; a failed occurrence does not block the next date.
+        const dueTask = this.service.get(due.taskId);
+        if (!dueTask || active.has(`${due.taskId}:${dueTask.createdAt}`)) continue;
+        if (due.action === 'skip') {
+          const task = this.service.get(due.taskId)!;
+          this.service.recordRun(due.taskId, {
+            runId: occurrenceId(task.id, task.createdAt, JSON.stringify(task.schedule), due.fireTime),
+            sessionId: '', firedAt: due.fireTime, status: 'skipped',
+          }, due.fireTime);
+        } else {
+          this.admit(due.taskId, due.fireTime, due.status === 'catchUp' ? 'catchUp' : 'ok', true);
+        }
       }
-      void this.enqueueRun(d.taskId, d.fireTime, d.status === 'catchUp' ? 'catchUp' : 'ok', true);
-    }
-    this.emitUpdate();
+      // Do not consume the catch-up window before durable admission succeeds.
+      this.service.markTick(now);
+      this.emit({ kind: 'schedule.update' });
+    } catch (error) { this.onError(`schedule tick failed: ${(error as Error).message}`); }
   }
 
-  private recordSkip(taskId: string, fireTime: string): void {
-    const run: RunRecord = {
-      runId: `run-${++runSeq}`,
-      sessionId: '',
-      firedAt: fireTime,
-      status: 'skipped',
-    };
-    try {
-      this.service.recordRun(taskId, run, fireTime);
-    } catch (err) {
-      this.onError(`schedule record skip failed: ${(err as Error).message}`);
-    }
-  }
-
-  private enqueueRun(
-    taskId: string,
-    fireTime: string,
-    status: 'ok' | 'catchUp',
-    advance: boolean,
-  ): Promise<void> {
-    this.inflight.add(taskId);
-    return this.queue
-      .add(async () => {
-        const task = this.service.get(taskId);
-        if (!task) return;
-        // 触发时解析日期占位符（${yyyy-mm-dd}/${yyyy-mm-dd -1}…），以本次 occurrence 时刻为基准。
-        // 这样 agent 拿到的是写死的日期，不必自己推断「昨天」（曾算错）。
-        const baseDate = new Date(fireTime);
-        const input = resolveDatePlaceholders(task.input, baseDate);
-        const rawTitle = task.title ?? task.input.split('\n')[0].slice(0, 48);
-        const title = resolveDatePlaceholders(rawTitle, baseDate);
-        const result = await this.sessions.runScheduled(input, title, {
-          requireApproval: task.requireApproval,
-          review: task.review,
-          scheduledOutput: { taskId, subpath: this.service.ensureOutputSubpath(taskId), firedAt: fireTime },
-        });
-        const run: RunRecord = {
-          runId: `run-${++runSeq}`,
-          sessionId: result.sessionId,
-          firedAt: fireTime,
-          status: result.status === 'failed' ? 'failed' : status,
-          preview: result.preview,
-          error: result.error,
-        };
-        // advance=false（Run now）时省略 firedAt，不推进 lastFiredAt
-        this.service.recordRun(taskId, run, advance ? fireTime : undefined);
-      })
-      .catch((err: Error) => this.onError(`schedule run failed: ${err.message}`))
-      .finally(() => {
-        this.inflight.delete(taskId);
-        this.emitUpdate();
+  /** Idempotent history projection; called after a job settles and on every startup. */
+  reconcile(job: QueueJob): void {
+    const payload = job.scheduled;
+    if (!payload) return;
+    if (payload.advance) this.service.markEnqueued(payload.taskId, payload.fireTime, payload.taskCreatedAt, payload.scheduleKey);
+    if (!['completed', 'dead', 'needs_attention', 'cancelled'].includes(job.status) || job.scheduleRecorded) return;
+    const task = this.service.get(payload.taskId);
+    if (task?.createdAt === payload.taskCreatedAt) {
+      const runId = `${job.id}-${job.attemptCount ?? 0}`;
+      const verifiedRun = job.verifiedAt ? task.runs.find(run => run.runId === runId) : undefined;
+      this.service.recordRun(payload.taskId, {
+        runId, sessionId: job.sessionId ?? '', firedAt: payload.fireTime,
+        status: job.verifiedAt ? 'failed' : job.status === 'completed' ? payload.resultStatus : job.status === 'cancelled' ? 'skipped' : 'failed',
+        preview: job.preview, error: job.lastError,
+        ...verifiedRun, verifiedAt: job.verifiedAt,
       });
-  }
-
-  private emitUpdate(): void {
+    }
+    this.store.mutate(state => { if (state.jobs[job.id]) state.jobs[job.id].scheduleRecorded = true; });
     this.emit({ kind: 'schedule.update' });
   }
+
+  private admit(taskId: string, fireTime: string, status: 'ok' | 'catchUp', advance: boolean): string {
+    const task = this.service.get(taskId);
+    if (!task) throw new Error(`task not found: ${taskId}`);
+    const scheduleKey = JSON.stringify(task.schedule);
+    const id = advance ? occurrenceId(taskId, task.createdAt, scheduleKey, fireTime) : `manual-${crypto.randomUUID()}`;
+    const existing = Object.values(this.store.load().jobs).find(job => job.scheduled?.taskId === taskId && job.scheduled.taskCreatedAt === task.createdAt &&
+      ['pending', 'paused', 'running'].includes(job.status));
+    if (existing && existing.id !== id) throw new Error('此定时任务已有排队、执行或暂停记录，请等待完成或取消后再执行。');
+    const subpath = this.service.ensureOutputSubpath(taskId);
+    this.store.mutate(state => {
+      if (state.jobs[id]) return;
+      state.jobs[id] = {
+        id, collection: this.outputCollection, force: false, status: 'pending', attempts: 0,
+        enqueuedAt: new Date().toISOString(), stage: '等待执行',
+        scheduled: {
+          taskId, taskCreatedAt: task.createdAt, scheduleKey, fireTime, advance, resultStatus: status,
+          input: resolveDatePlaceholders(task.input, new Date(fireTime), scheduleTimeZone(task.schedule)),
+          title: resolveDatePlaceholders(task.title ?? task.input.split('\n')[0].slice(0, 48), new Date(fireTime), scheduleTimeZone(task.schedule)),
+          outputSubpath: subpath, requireApproval: task.requireApproval, review: task.review,
+        },
+      };
+      pushEvent(state, { jobId: id, ts: state.jobs[id].enqueuedAt, kind: 'enqueued' });
+    });
+    if (advance) this.service.markEnqueued(taskId, fireTime, task.createdAt, scheduleKey);
+    return id;
+  }
+}
+
+function occurrenceId(taskId: string, createdAt: string, schedule: string, fireTime: string): string {
+  return 'scheduled-' + crypto.createHash('sha256').update(JSON.stringify([taskId, createdAt, schedule, fireTime])).digest('hex').slice(0, 24);
 }

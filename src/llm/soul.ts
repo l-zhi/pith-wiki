@@ -53,13 +53,19 @@ function userDefaultPath(): string {
   return path.join(pithWikiHome(), 'SOUL.md');
 }
 
+/** The single override edited by Settings; project-local additions remain separate. */
+export function editableSoulPath(opts: SoulLookupOptions): string {
+  const explicit = opts.soulFile ?? process.env.PITH_WIKI_SOUL;
+  return explicit?.trim() ? path.resolve(expandHome(explicit.trim())) : userDefaultPath();
+}
+
 export const SOUL_PROMPT_HEADER = '## Voice and style';
 
 export function loadSoul(opts: SoulLookupOptions): LoadedSoul {
   // 1. 显式 override：CLI flag > env > 都没有 → 落到默认双层
   const explicit = opts.soulFile ?? process.env.PITH_WIKI_SOUL;
   if (explicit && explicit.trim()) {
-    const abs = path.resolve(expandHome(explicit.trim()));
+    const abs = editableSoulPath(opts);
     if (!fs.existsSync(abs)) return { content: '', sources: [] };
     const text = readSafe(abs);
     if (!text.trim()) return { content: '', sources: [] };

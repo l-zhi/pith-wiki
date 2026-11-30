@@ -93,6 +93,8 @@ export function toPiMessages(
       thinking?: unknown;
       tool_calls?: ChatCompletionMessageToolCall[];
       tool_call_id?: string;
+      /** Local replay metadata; consumed here, not forwarded as an API field. */
+      isError?: unknown;
     };
     if (m.role === 'system' || m.role === 'developer') {
       systemParts.push(textOf(m.content));
@@ -139,7 +141,7 @@ export function toPiMessages(
         toolCallId: id,
         toolName: toolNameById.get(id) ?? 'tool',
         content: [{ type: 'text', text: textOf(m.content) }],
-        isError: false,
+        isError: m.isError === true,
         timestamp: ts,
       });
       continue;
@@ -180,6 +182,7 @@ export function fromPiMessages(messages: readonly unknown[]): ChatCompletionMess
       role?: string;
       content?: unknown;
       toolCallId?: string;
+      isError?: unknown;
     };
     if (m.role === 'user') {
       out.push({ role: 'user', content: piBlocksText(m.content, 'text') });
@@ -202,6 +205,9 @@ export function fromPiMessages(messages: readonly unknown[]): ChatCompletionMess
         role: 'tool',
         tool_call_id: m.toolCallId ?? '',
         content: piBlocksText(m.content, 'text'),
+        // Retain explicit failures for replay/compaction. Old records remain
+        // untouched; no guessing from natural-language result text.
+        ...(m.isError === true ? { isError: true } : {}),
       });
       continue;
     }

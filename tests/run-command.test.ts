@@ -8,7 +8,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildSkillRegistry, loadSkill } from '../src/skills/index.js';
 import { SkillRegistry } from '../src/skills/registry.js';
 import { runCommandTool } from '../src/tools/run_command.js';
@@ -127,7 +127,7 @@ describe('run_command — 审批闸门', () => {
     const { ctx } = makeCtx({ registry: registryWith(['node']), noApprovalChannel: true });
     const r = await run({ command: 'node', args: ['-e', '1'] }, ctx);
     expect(r.ok).toBe(false);
-    expect(r.error).toContain('REPL');
+    expect(r.error).toContain('approval channel');
   });
 });
 
@@ -236,4 +236,72 @@ body`,
     expect(reg.has('bad')).toBe(false);
     expect(warnings.length).toBeGreaterThan(0);
   });
+});
+
+
+describe('run_command — cancellation and read-only mode', () => {
+  it.each(['readOnly', 'cancelled'] as const)('rejects %s before asking approval or executing', async mode => {
+    const { ctx, approvalCalls } = makeCtx({ registry: registryWith(['node']) });
+    const controller = new AbortController();
+    if (mode === 'readOnly') ctx.config.readOnly = true;
+    else { controller.abort(); ctx.signal = controller.signal; }
+    const marker = path.join(tmp, 'must-not-write');
+    const result = await run({ command: 'node', args: ['-e', `require('fs').writeFileSync(${JSON.stringify(marker)}, 'bad')`] }, ctx);
+    expect(result.ok).toBe(false); expect(approvalCalls).toEqual([]); expect(fs.existsSync(marker)).toBe(false);
+  });
+
+  it('cancels pending approval without waiting for or remembering a late grant', async () => {
+    const { ctx } = makeCtx({ registry: registryWith(['node']) });
+    const controller = new AbortController(); ctx.signal = controller.signal;
+    let grant!: (answer: ApprovalAnswer) => void;
+    let approvalSignal: AbortSignal | undefined;
+    ctx.requestCommandApproval = (_command, _preview, signal) => {
+      approvalSignal = signal;
+      return new Promise(resolve => { grant = resolve; });
+    };
+    let result: RunCommandResult | undefined;
+    const pending = run({ command: 'node', args: ['-e', 'process.stdout.write("must not run")'] }, ctx).then(value => { result = value; });
+    try {
+      controller.abort();
+      await vi.waitFor(() => expect(result).toMatchObject({ ok: false }), { timeout: 500 });
+      expect(approvalSignal).toBe(controller.signal);
+      grant('always'); await pending;
+      expect(ctx.approvedCommands.has('node')).toBe(false);
+    } finally { grant('no'); await pending; }
+  });
+
+  it('stops an ordinary running command before its later side effect', async () => {
+    const { ctx } = makeCtx({ registry: registryWith(['node']), commandTimeoutMs: 3000 });
+    const controller = new AbortController(); ctx.signal = controller.signal;
+    const ready = path.join(tmp, 'ready'), marker = path.join(tmp, 'late-write');
+    const pending = run({ command: 'node', args: ['-e', `const fs=require('fs');fs.writeFileSync(${JSON.stringify(ready)},'ready');setTimeout(()=>fs.writeFileSync(${JSON.stringify(marker)},'bad'),600);`] }, ctx);
+    await vi.waitFor(() => expect(fs.existsSync(ready)).toBe(true)); controller.abort();
+    expect(await pending).toMatchObject({ ok: false, error: expect.stringContaining('cancelled') });
+    expect(fs.existsSync(marker)).toBe(false);
+  });
+});
+
+
+it.skipIf(process.platform === 'win32')('cancellation kills a command and its helper even when both ignore SIGTERM', async () => {
+  const { ctx } = makeCtx({ registry: registryWith(['node']), commandTimeoutMs: 3000 });
+  const controller = new AbortController(); ctx.signal = controller.signal;
+  const ready = path.join(tmp, 'helper-ready'), pidsFile = path.join(tmp, 'pids');
+  const marker = path.join(tmp, 'helper-write');
+  const helper = `const fs=require('fs');process.on('SIGTERM',()=>{});fs.writeFileSync(${JSON.stringify(ready)},'ready');setTimeout(()=>fs.writeFileSync(${JSON.stringify(marker)},'bad'),1500);setInterval(()=>{},1000);`;
+  const parent = `const fs=require('fs');process.on('SIGTERM',()=>{});const child=require('child_process').spawn(process.execPath,['-e',${JSON.stringify(helper)}],{stdio:'inherit'});fs.writeFileSync(${JSON.stringify(pidsFile)},JSON.stringify([process.pid,child.pid]));setInterval(()=>{},1000);`;
+  const pending = run({ command: 'node', args: ['-e', parent] }, ctx);
+  try {
+    await vi.waitFor(() => expect(fs.existsSync(ready)).toBe(true));
+    controller.abort();
+    expect(await pending).toMatchObject({ ok: false, error: expect.stringContaining('cancelled') });
+    const pids = JSON.parse(fs.readFileSync(pidsFile, 'utf8')) as number[];
+    await vi.waitFor(() => { for (const pid of pids) expect(() => process.kill(pid, 0)).toThrow(); });
+    expect(fs.existsSync(marker)).toBe(false);
+  } finally {
+    controller.abort();
+    if (fs.existsSync(pidsFile)) for (const pid of JSON.parse(fs.readFileSync(pidsFile, 'utf8')) as number[]) {
+      try { process.kill(pid, 'SIGKILL'); } catch { /* Fixture already stopped. */ }
+    }
+    await pending;
+  }
 });

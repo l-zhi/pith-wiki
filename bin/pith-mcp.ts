@@ -12,11 +12,10 @@
  * `PITH_WIKI_HOME` in the MCP server's `env` to point at the right profile
  * (e.g. ~/.pith-wiki-dev in dev).
  *
- * This server NEVER calls an LLM; the OpenAI client below is a dummy that only
- * satisfies buildContext's signature (its hydrator is never invoked).
+ * This server NEVER calls an LLM; retrieval does not initialize a model client.
  */
 import { z } from 'zod';
-import OpenAI from 'openai';
+import { readPackageVersion } from '../src/version.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { loadConfigFromEnv } from '../src/config.js';
@@ -28,6 +27,7 @@ import { wikiGetTool } from '../src/tools/wiki_get.js';
 import { wikiListTool } from '../src/tools/wiki_list.js';
 import { wikiReadSourceTool } from '../src/tools/wiki_read_source.js';
 import { wereadGatewayTool } from '../src/tools/weread_gateway.js';
+import { larkReadTool } from '../src/tools/lark_read.js';
 
 const RETRIEVAL_TOOLS: AnyToolDef[] = [
   wikiQueryTool,
@@ -37,16 +37,16 @@ const RETRIEVAL_TOOLS: AnyToolDef[] = [
   wikiReadSourceTool,
   // 微信读书网关：走 MCP 工具绕开 claude-code 的 Bash 沙箱（simple_expansion + 审批）。
   wereadGatewayTool,
+  larkReadTool,
 ];
 
 async function main(): Promise<void> {
   const config = loadConfigFromEnv();
   const library = new LibraryService(config.wikiRoot, { ignoredDirs: [config.outputDir] });
-  // dummy client: retrieval tools never touch the hydrator, so this is never called.
-  const dummyClient = new OpenAI({ apiKey: 'unused-mcp-readonly', baseURL: 'http://127.0.0.1:1' });
-  const ctx = buildContext(config, dummyClient, library, {});
+  // Retrieval never initializes a model client or requires model credentials.
+  const ctx = buildContext(config, library);
 
-  const server = new McpServer({ name: 'pith', version: '0.2.0' });
+  const server = new McpServer({ name: 'pith', version: readPackageVersion() });
   for (const tool of RETRIEVAL_TOOLS) {
     const shape = (tool.parameters as z.ZodObject<z.ZodRawShape>).shape;
     server.tool(tool.name, tool.description, shape, async (args: Record<string, unknown>) => {

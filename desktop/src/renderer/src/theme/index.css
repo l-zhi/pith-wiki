@@ -1,11 +1,20 @@
-/* pith Design System tokens — verbatim copies from design/pith-design-system/project/tokens */
+/* pith Design System tokens, with production accessibility adjustments. */
 @import './colors.css';
 @import './typography.css';
 @import './spacing.css';
 @import './elevation.css';
 @import './base.css';
+@import './library.css';
+@import './library-tag-browse.css';
+@import './dashboard.css';
+@import './schedule.css';
+@import './integrations.css';
+@import './watch-folders.css';
 
 /* ───── app shell ───── */
+.onboarding-dialog::backdrop { background: transparent; }
+.onboarding-dialog button:focus-visible { outline: 2px solid var(--accent-ring); outline-offset: 2px; }
+
 html,
 body,
 #root {
@@ -21,6 +30,26 @@ body,
 .titlebar-drag input,
 .titlebar-drag select {
   -webkit-app-region: no-drag;
+}
+
+.sidebar-titlebar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  height: var(--titlebar-h);
+  padding: 0 14px 0 84px;
+}
+.sidebar-brand {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  white-space: nowrap;
+  user-select: none;
+}
+.sidebar-titlebar .global-search-trigger {
+  flex: none;
+  margin-left: auto;
 }
 
 /* markdown 正文（assistant 消息 / Reader） */
@@ -270,3 +299,93 @@ body,
 .pith-composer::placeholder {
   color: var(--text-tertiary);
 }
+
+/* Match the larger schedule typography in the approved demo. */
+.pith-schedule { --text-caption: 14px; --text-subhead: 15px; --text-callout: 16px; }
+.schedule-dialog::backdrop { background: transparent; }
+
+/* Local display preferences share the existing settings layout. */
+.local-profile-settings h2 { margin: 0; font-size: var(--text-callout); font-weight: 600; color: var(--text-primary); }
+.local-profile-settings > p { margin: 8px 0 12px; color: var(--text-secondary); font-size: var(--text-caption); }
+.local-preference-row { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 14px 20px; border-bottom: .5px solid var(--separator); color: var(--text-primary); font-size: var(--text-callout); }
+.local-preference-row > span { flex: 0 0 96px; font-weight: 600; }
+.local-avatar-controls { flex: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.local-avatar, .local-avatar-options button { width: 36px; height: 36px; border-radius: 50%; border: 1px solid var(--separator); background: var(--accent-soft); color: var(--text-primary); cursor: pointer; font-size: 20px; }
+.local-avatar-options { display: flex; flex-wrap: wrap; gap: 6px; }
+.local-avatar-options button { background: var(--surface-card); }
+.local-avatar-options button[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); }
+.local-profile-name { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.local-profile-display { overflow-wrap: anywhere; }
+.local-profile-edit { border: 0; background: none; color: var(--text-link); cursor: pointer; font: inherit; }
+.local-preference-error { margin: 12px 20px; color: var(--status-dead); font-size: var(--text-callout); }
+
+/* Settings follow the approved categorized layout; panels share one draft. */
+.settings-shell { height: 100%; display: flex; flex-direction: column; background: var(--surface-card); color: var(--text-primary); }
+.settings-shell [hidden] { display: none !important; }
+.settings-header { flex: none; height: var(--titlebar-h); display: flex; align-items: center; gap: 14px; padding: 0 20px; border-bottom: 1px solid var(--separator); font-size: var(--text-callout); }
+.settings-header > span { margin-left: auto; font-size: var(--text-caption); color: var(--text-secondary); }
+.settings-header > button { display: grid; place-items: center; width: 30px; height: 30px; border: 0; border-radius: var(--radius-sm); color: var(--text-secondary); background: none; cursor: pointer; }
+.settings-header > button:hover { background: var(--surface-hover); }
+.settings-body { display: flex; flex: 1; min-height: 0; }
+.settings-categories { flex: 0 0 184px; display: flex; flex-direction: column; gap: 3px; padding: 10px 8px; border-right: 1px solid var(--separator); }
+.settings-categories button { display: flex; align-items: center; gap: 9px; min-height: 34px; padding: 8px; font: inherit; font-size: 14px; text-align: left; border: 0; border-radius: 10px; color: var(--text-secondary); background: transparent; cursor: pointer; }
+.settings-categories svg { flex: none; }
+.settings-categories button:hover { color: var(--text-primary); background: var(--surface-hover); }
+.settings-categories button[aria-current] { color: var(--text-primary); background: var(--accent-soft); font-weight: 600; }
+.settings-main { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; }
+.settings-scroll { flex: 1; min-height: 0; overflow: auto; }
+.settings-content { max-width: 760px; margin: 0 auto; padding: 28px 32px 40px; display: flex; flex-direction: column; gap: 24px; }
+.settings-panel:not([hidden]) { display: flex; flex-direction: column; gap: 24px; }
+.settings-save-bar { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 12px 20px; border-top: 1px solid var(--separator); background: var(--surface-card); }
+.settings-unsaved { font-size: var(--text-caption); color: var(--text-secondary); }
+@media (max-width: 1100px) {
+  .settings-categories { flex-basis: 152px; }
+  .settings-content { padding: 24px 20px 32px; }
+}
+@media (max-width: 850px) {
+  .settings-body { flex-direction: column; }
+  .settings-categories { flex: none; flex-direction: row; flex-wrap: wrap; border-right: 0; border-bottom: 1px solid var(--separator); }
+}
+
+/* Bounded list pages keep navigation responsive with large local libraries. */
+.list-pagination{flex:none;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:8px 10px;font-size:12px;color:var(--text-secondary)}
+.list-pagination>span{font-variant-numeric:tabular-nums;white-space:nowrap}
+.list-pagination>div{display:flex;align-items:center;gap:6px}
+.list-pagination button,.list-pagination select{border:1px solid var(--separator);border-radius:5px;padding:4px 7px;background:var(--surface-card);color:var(--text-primary);font:inherit;cursor:pointer}
+.list-pagination button:disabled{opacity:.4;cursor:default}
+.list-pagination button:focus-visible,.list-pagination select:focus-visible{outline:2px solid var(--accent-ring);outline-offset:2px}
+
+.list-pagination .pagination-controls,.pagination-pages,.pagination-jump,.pagination-jump label{display:flex;align-items:center;gap:6px}
+.list-pagination .pagination-controls{flex-wrap:wrap}
+.pagination-pages button{min-width:30px;height:30px;padding:3px 7px}
+.pagination-pages button[aria-current="page"]{background:var(--accent);border-color:var(--accent);color:white;font-weight:600}
+.list-pagination button:hover:not(:disabled):not([aria-current="page"]){border-color:var(--accent-ring);color:var(--accent);background:var(--accent-soft)}
+.pagination-gap{min-width:20px;text-align:center;color:var(--text-tertiary)}
+.pagination-jump{margin-left:8px}
+.pagination-jump input{box-sizing:border-box;width:52px;height:30px;padding:3px 6px;border:1px solid var(--separator);border-radius:5px;background:var(--surface-card);color:var(--text-primary);font:inherit;text-align:center;appearance:textfield}
+.pagination-jump input::-webkit-inner-spin-button,.pagination-jump input::-webkit-outer-spin-button{appearance:none;margin:0}
+.pagination-jump input:focus-visible{outline:2px solid var(--accent-ring);outline-offset:1px}
+
+/* Fixed-height session rows keep continuous virtual scrolling stable. */
+.session-list [data-session-id]>div{height:100%}
+.session-list [data-session-id] p{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block!important}
+
+.graph-layout-status,.graph-interaction-hint{position:absolute;top:14px;left:16px;padding:6px 10px;border-radius:6px;background:var(--surface-card);color:var(--text-secondary);font-size:11px;pointer-events:none}
+.graph-selection{position:absolute;top:14px;right:14px;width:min(300px,calc(100% - 28px));max-height:calc(100% - 28px);display:flex;flex-direction:column;box-sizing:border-box;border:1px solid var(--separator);border-radius:12px;background:var(--surface-raised);box-shadow:var(--shadow-card);overflow:hidden;color:var(--text-primary);font-size:12px}
+.graph-selection header{display:flex;align-items:center;justify-content:space-between;padding:10px 14px;color:var(--text-secondary);border-bottom:1px solid var(--separator);flex-shrink:0}
+.graph-selection header button{border:0;background:transparent;color:var(--text-secondary);cursor:pointer;padding:4px;display:flex;border-radius:4px}
+.graph-selection-current{padding:14px;flex-shrink:0}
+.graph-selection-current>strong{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;font-size:14px;line-height:1.5}
+.graph-selection small{display:block;color:var(--text-tertiary);margin-top:4px;font-size:11px}
+.graph-read{display:flex;align-items:center;gap:6px;margin-top:12px;padding:6px 10px;border:0;border-radius:6px;color:white;background:var(--accent);font:inherit;cursor:pointer}
+.graph-selection h3{margin:0;padding:8px 14px;background:var(--surface-sunken);font-size:11px;font-weight:500;color:var(--text-secondary);flex-shrink:0}
+.graph-related-list{min-height:0;overflow:auto;padding:4px 8px;overscroll-behavior:contain}
+.graph-related-list>button{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;padding:9px 6px;border:0;border-bottom:1px solid var(--separator);background:none;color:var(--text-primary);text-align:left;font:inherit;cursor:pointer}
+.graph-related-list>button:hover{background:var(--surface-hover)}
+.graph-related-list>button>span{min-width:0}
+.graph-related-list strong{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;font-weight:500;line-height:1.5}
+.graph-related-list svg{flex-shrink:0;color:var(--text-tertiary)}
+.graph-related-list p{padding:10px 6px;color:var(--text-secondary)}
+.graph-selection button:focus-visible{outline:2px solid var(--accent-ring);outline-offset:-2px}
+
+.graph-legend-item:hover .graph-legend-dot,.graph-legend-item:focus-visible .graph-legend-dot,.graph-legend-item:active .graph-legend-dot{filter:brightness(.78) saturate(1.5)}

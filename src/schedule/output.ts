@@ -1,12 +1,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { createHash } from 'node:crypto';
-import matter from 'gray-matter';
+import { createHash, randomUUID } from 'node:crypto';
+import type { OutputPublisher, OutputFingerprint } from '../tools/index.js';
+import { parseFrontmatter, stringifyFrontmatter } from '../frontmatter.js';
 import { z } from 'zod';
 import { LibraryService } from '../wiki/library.js';
 import { EntrySchema, ID_RE, SourceSchema, SubpathSchema } from '../wiki/types.js';
 import { deriveIdFromFilename } from '../wiki/idDerive.js';
-import { resolveSafePath } from '../tools/safety.js';
+import { resolveSafePath, SafetyError } from '../tools/safety.js';
 
 export const ScheduledOutputContextSchema = z.object({
   taskId: z.string().regex(ID_RE),
@@ -14,6 +15,13 @@ export const ScheduledOutputContextSchema = z.object({
   firedAt: z.string().datetime({ offset: true }).optional(),
 });
 export type ScheduledOutputContext = z.infer<typeof ScheduledOutputContextSchema>;
+
+/** The configured output collection is a top-level folder, not an arbitrary write root. */
+export function configuredOutputRoot(wikiRoot: string, collection = 'output'): string {
+  if (!collection || collection.startsWith('.') || /[/\\:\0]/.test(collection))
+    throw new SafetyError('Output collection must be a single visible folder name.');
+  return path.resolve(wikiRoot, collection);
+}
 
 /** write_file 与文件卡片共用同一个路径解释，兼容旧提示词中的 output/ 前缀。 */
 export function scheduledOutputPath(
@@ -29,7 +37,8 @@ export function scheduledOutputPath(
     const underTask = path.relative(taskRoot, rel);
     rel = isRelativeInside(underTask) ? underTask : path.relative(root, rel);
   } else {
-    rel = rel.replace(/^output[/\\]/, '');
+    const segments = rel.split(/[/\\]/);
+    if (segments[0] === 'output' || segments[0] === path.basename(root)) rel = segments.slice(1).join('/');
     if (rel.startsWith(context.subpath + '/')) rel = rel.slice(context.subpath.length + 1);
   }
   return path.resolve(taskRoot, rel);
@@ -56,21 +65,26 @@ export interface ArchivedOutput {
 
 /**
  * 一轮定时任务的产物归档。pith 工具和委托 CLI 共用：按任务目录接收，补齐 Markdown
- * 元数据，保留正文直接入 Wiki；只把本轮实际改动且被回复/写工具引用的旧落点搬进来。
+ * 元数据，保留正文直接入 Wiki；只归档本轮新建且被回复/写工具引用的文件。
+ * 历史输出原位登记，完成回调不得移动、重写或重新整理它们。
  * 不通过 LLM 再水合，避免对已有日报二次压缩或引入额外模型调用。
  */
 export class ScheduledOutputArchive {
   readonly outputRoot: string;
   readonly taskRoot: string;
-  private readonly before = new Map<string, string>();
+  private readonly before = new Set<string>();
   private readonly idPaths = new Map<string, string>();
+  private finished: ArchivedOutput | undefined;
 
   constructor(
     private readonly library: LibraryService,
     readonly context: ScheduledOutputContext,
+    private readonly collection = 'output',
+    private readonly sourceSessionId?: string,
+    private readonly publishOutput?: OutputPublisher,
   ) {
     ScheduledOutputContextSchema.parse(context);
-    const root = path.resolve(library.getWikiRoot(), 'output');
+    const root = configuredOutputRoot(library.getWikiRoot(), collection);
     this.outputRoot = resolveSafePath(root, 'write', {
       workspaceRoot: library.getWikiRoot(),
       wikiRoot: library.getWikiRoot(),
@@ -79,17 +93,10 @@ export class ScheduledOutputArchive {
       maxPayloadBytes: 0,
     });
     this.taskRoot = this.safe(path.join(this.outputRoot, context.subpath));
-    for (const file of filesUnder(this.outputRoot)) this.before.set(file, fingerprint(file));
+    for (const file of filesUnder(this.outputRoot)) this.before.add(file);
     for (const e of library.list()) {
-      this.idPaths.set(
-        e.id,
-        path.resolve(
-          fs.realpathSync(library.getWikiRoot()),
-          e.collection,
-          e.subpath ?? '',
-          e.id + '.md',
-        ),
-      );
+      this.idPaths.set(e.id, path.resolve(library.getWikiRoot(),
+        e.wikiPath ?? path.join(e.collection, e.subpath ?? '', e.id + '.md')));
     }
   }
 
@@ -98,8 +105,10 @@ export class ScheduledOutputArchive {
     writtenPaths: string[] = [],
     fallbackName = (this.context.firedAt ?? new Date().toISOString()).slice(0, 10),
   ): ArchivedOutput {
+    if (this.finished) return this.finished;
     const candidates = filesUnder(this.outputRoot).filter((file) => {
-      if (this.before.get(file) === fingerprint(file)) return false;
+      // Existing files are never normalized, moved or rewritten by task completion.
+      if (this.before.has(file)) return false;
       const own = isRelativeInside(path.relative(this.taskRoot, file));
       return (
         own ||
@@ -113,17 +122,27 @@ export class ScheduledOutputArchive {
       fs.mkdirSync(this.taskRoot, { recursive: true });
       const id = deriveIdFromFilename(fallbackName) || 'result';
       const file = unusedPath(path.join(this.taskRoot, id + '.md'));
-      fs.writeFileSync(file, reply, 'utf8');
+      this.writeOutput(file, Buffer.from(reply));
       candidates.push(file);
     }
-    return this.archiveFiles(candidates);
+    this.finished = this.archiveNewFiles(candidates);
+    return this.finished;
   }
 
-  /** 也供明确归属的历史文件迁移使用；目标冲突时保留两份，不覆盖。 */
+  /** Historical outputs are registered at their original paths; even malformed files remain untouched. */
   archiveFiles(files: string[]): ArchivedOutput {
+    const paths = [...new Set(files)].map(file => this.safe(file)).filter(file => fs.statSync(file).isFile());
+    this.library.rebuildIndex();
+    this.library.flushIndex();
+    return { paths, moved: new Map() };
+  }
+
+  /** Normalize only files created during this run, never historical output. */
+  private archiveNewFiles(files: string[]): ArchivedOutput {
     const result: ArchivedOutput = { paths: [], moved: new Map() };
     for (const input of [...new Set(files)]) {
       const file = this.safe(input);
+      this.library.assertReadablePath(file);
       if (!fs.statSync(file).isFile()) continue;
       const ownRelative = path.relative(this.taskRoot, file);
       const relative = isRelativeInside(ownRelative) ? ownRelative : path.basename(file);
@@ -131,7 +150,8 @@ export class ScheduledOutputArchive {
       if (file !== target) target = unusedPath(target);
       if (path.extname(file).toLowerCase() === '.md') {
         const st = fs.statSync(file);
-        const parsed = matter(fs.readFileSync(file, 'utf8'));
+        const original = fs.readFileSync(file);
+        const parsed = parseFrontmatter(original.toString('utf8'));
         let id = path.basename(target, path.extname(target));
         if (!ID_RE.test(id)) id = deriveIdFromFilename(id) || 'result';
         if (
@@ -159,9 +179,10 @@ export class ScheduledOutputArchive {
         const entry = EntrySchema.parse({
           ...data,
           id,
-          collection: 'output',
+          collection: this.collection,
           subpath,
           scheduledTaskId: this.context.taskId,
+          ...(this.sourceSessionId ? { sourceSessionId: this.sourceSessionId } : {}),
           title: typeof data.title === 'string' && data.title ? data.title : heading || id,
           summary:
             typeof data.summary === 'string'
@@ -184,21 +205,18 @@ export class ScheduledOutputArchive {
         if (entry.source.type === 'file' && entry.source.value === file)
           entry.source.value = target;
         const { content, ...meta } = entry;
-        fs.mkdirSync(path.dirname(target), { recursive: true });
-        fs.writeFileSync(
-          target + '.tmp',
-          matter.stringify(
+        this.writeOutput(target, Buffer.from(stringifyFrontmatter(
             content,
             Object.fromEntries(Object.entries(meta).filter(([, v]) => v !== undefined)),
-          ),
-          'utf8',
-        );
-        fs.renameSync(target + '.tmp', target);
-        if (file !== target) fs.unlinkSync(file);
+          )), file === target ? original : undefined, file);
+        if (file !== target) {
+          this.safe(file);
+          if (!fs.readFileSync(file).equals(original)) throw new Error('Output changed during archival; both files were kept.');
+          fs.unlinkSync(file);
+        }
         this.idPaths.set(id, target);
       } else if (file !== target) {
-        fs.mkdirSync(path.dirname(target), { recursive: true });
-        fs.renameSync(file, target);
+        this.moveAttachment(file, target);
       }
       result.paths.push(target);
       if (target !== file) result.moved.set(file, target);
@@ -209,7 +227,7 @@ export class ScheduledOutputArchive {
       let text = original;
       for (const [from, to] of result.moved)
         text = text.split(from).join(to).split(encodeURI(from)).join(encodeURI(to));
-      const parsed = matter(text);
+      const parsed = parseFrontmatter(text);
       const source = parsed.data.source as
         | { type?: string; value?: string; cachePath?: string }
         | undefined;
@@ -222,10 +240,9 @@ export class ScheduledOutputArchive {
       }
       if (
         text !== original ||
-        JSON.stringify(parsed.data.source) !== JSON.stringify(matter(original).data.source)
+        JSON.stringify(parsed.data.source) !== JSON.stringify(parseFrontmatter(original).data.source)
       ) {
-        fs.writeFileSync(file + '.tmp', matter.stringify(parsed.content, parsed.data), 'utf8');
-        fs.renameSync(file + '.tmp', file);
+        this.writeOutput(file, Buffer.from(stringifyFrontmatter(parsed.content, parsed.data)), Buffer.from(original));
       }
     }
     this.library.rebuildIndex();
@@ -233,26 +250,106 @@ export class ScheduledOutputArchive {
     return result;
   }
 
+  /** Only this run's new Markdown may be replaced, and only at the bytes read.
+   * Staging is recorded before content exists; a late name collision never
+   * overwrites a different file. Historical registration never calls this. */
+  private writeOutput(target: string, bytes: Buffer, previous?: Buffer, sourcePath?: string): void {
+    const content = sourcePath ? { sha256: createHash('sha256').update(bytes).digest('hex'), bytes: bytes.length, sourcePath } : bytes;
+    this.publish(target, content, fd => fs.writeFileSync(fd, bytes), previous);
+  }
+
+  private publish(target: string, content: Buffer | OutputFingerprint, stage: (fd: number) => void, previous?: Buffer): void {
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    const tmp = `${target}.${randomUUID()}.tmp`;
+    let stagingStarted = false;
+    const action = () => {
+      this.safe(target);
+      const fd = fs.openSync(tmp, 'wx', 0o600);
+      stagingStarted = true;
+      try { stage(fd); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+      if (previous !== undefined) {
+        if (!fs.readFileSync(this.safe(target)).equals(previous)) throw new Error('Output changed during archival; original file was kept.');
+        fs.renameSync(tmp, target);
+      } else fs.linkSync(tmp, target);
+      if (process.platform !== 'win32') {
+        const boundary = fs.realpathSync(this.library.getWikiRoot());
+        for (let dir = path.dirname(target); ; dir = path.dirname(dir)) {
+          const fd = fs.openSync(dir, fs.constants.O_RDONLY);
+          try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+          if (dir === boundary || dir === path.dirname(dir)) break;
+        }
+      }
+    };
+    try {
+      if (this.publishOutput) this.publishOutput(target, content, action, tmp);
+      else action();
+    } finally {
+      if (stagingStarted) try { fs.unlinkSync(tmp); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+    }
+  }
+
+  /** Large attachments are hashed/copied in fixed chunks, never read in full.
+   * Keep the old name until publication and its durable receipt both succeed. */
+  private moveAttachment(file: string, target: string): void {
+    const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+    try {
+      const original = fs.fstatSync(fd, { bigint: true });
+      if (!original.isFile()) throw new Error('Invalid output attachment');
+      const stamp = (stat: fs.BigIntStats) => [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(':');
+      const check = () => {
+        if (stamp(fs.fstatSync(fd, { bigint: true })) !== stamp(original) ||
+            stamp(fs.lstatSync(file, { bigint: true })) !== stamp(original)) throw new Error('Output changed during archival; original file was kept.');
+      };
+      const transfer = (destination?: number): OutputFingerprint => {
+        const hash = createHash('sha256'), buffer = Buffer.alloc(64 * 1024);
+        let position = 0;
+        while (position < Number(original.size)) {
+          const count = fs.readSync(fd, buffer, 0, Math.min(buffer.length, Number(original.size) - position), position);
+          if (!count) throw new Error('Incomplete output attachment');
+          const chunk = buffer.subarray(0, count); hash.update(chunk);
+          if (destination !== undefined) fs.writeFileSync(destination, chunk);
+          position += count;
+        }
+        check(); return { sha256: hash.digest('hex'), bytes: position };
+      };
+      const fingerprint = { ...transfer(), sourcePath: file };
+      this.publish(target, fingerprint, destination => {
+        const copied = transfer(destination);
+        if (copied.sha256 !== fingerprint.sha256) throw new Error('Output changed during archival; original file was kept.');
+      });
+      check(); fs.unlinkSync(file);
+    } finally { fs.closeSync(fd); }
+  }
+
   private safe(file: string): string {
-    return resolveSafePath(file, 'write', {
+    if (fs.existsSync(file) && fs.lstatSync(file).isSymbolicLink())
+      throw new Error('Output registration does not follow symbolic links.');
+    const resolved = resolveSafePath(file, 'write', {
       workspaceRoot: this.library.getWikiRoot(),
       wikiRoot: this.library.getWikiRoot(),
       writeRoot: this.outputRoot,
       readOnly: false,
       maxPayloadBytes: 0,
     });
+    const parts = path.relative(this.outputRoot, resolved).split(path.sep);
+    if (parts.some(part => part.startsWith('.') || part === 'transcripts'))
+      throw new Error('Transcripts and hidden files are not output artifacts.');
+    return resolved;
   }
-}
-
-function fingerprint(file: string): string {
-  const st = fs.statSync(file);
-  return `${st.mtimeMs}:${st.size}`;
 }
 
 function unusedPath(file: string): string {
   const ext = path.extname(file);
   let candidate = file;
-  for (let n = 2; fs.existsSync(candidate); n++)
+  for (let n = 2; occupiedPath(candidate); n++)
     candidate = (ext ? file.slice(0, -ext.length) : file) + `-${n}` + ext;
   return candidate;
+}
+
+function occupiedPath(file: string): boolean {
+  try { fs.lstatSync(file); return true; }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw error;
+  }
 }

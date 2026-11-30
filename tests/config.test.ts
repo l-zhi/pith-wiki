@@ -41,6 +41,27 @@ afterAll(() => {
   }
 });
 
+it('loads the chat context budget with override/env/file precedence and rejects invalid budgets', () => {
+  const previous = process.env.PITH_WIKI_MAX_CONTEXT_TOKENS;
+  try {
+    delete process.env.PITH_WIKI_MAX_CONTEXT_TOKENS;
+    expect(loadConfig({}).maxContextTokens).toBe(256_000);
+    fs.writeFileSync(ISOLATED_CONFIG_PATH, JSON.stringify({ maxContextTokens: 8000 }));
+    expect(loadConfig({}).maxContextTokens).toBe(8000);
+    process.env.PITH_WIKI_MAX_CONTEXT_TOKENS = '12000';
+    expect(loadConfig({}).maxContextTokens).toBe(12000);
+    expect(loadConfig({ maxContextTokens: 16000 }).maxContextTokens).toBe(16000);
+    for (const invalid of ['0', '1', '-1', '2.5', 'invalid']) {
+      process.env.PITH_WIKI_MAX_CONTEXT_TOKENS = invalid;
+      expect(() => loadConfig({})).toThrow();
+    }
+  } finally {
+    fs.rmSync(ISOLATED_CONFIG_PATH, { force: true });
+    if (previous === undefined) delete process.env.PITH_WIKI_MAX_CONTEXT_TOKENS;
+    else process.env.PITH_WIKI_MAX_CONTEXT_TOKENS = previous;
+  }
+});
+
 describe('parseReadPathsFromEnv — JSON 数组语法', () => {
   it('标准 JSON 数组被解析成路径数组', () => {
     expect(parseReadPathsFromEnv('["/a","/b","/c"]')).toEqual(['/a', '/b', '/c']);
@@ -385,7 +406,7 @@ describe('委托型 CLI provider — codex', () => {
     expect(pickHydrationProvider(cfg)).toBeUndefined();
   });
 
-  it('pickHydrationProvider：显式选 codex 也被拒（回退到自动选 openai）', () => {
+  it('pickHydrationProvider：显式选 codex 报错，不自动替换模型', () => {
     const cfg = {
       providers: {
         codex: { kind: 'codex', model: 'gpt-5.6-sol' },
@@ -393,8 +414,7 @@ describe('委托型 CLI provider — codex', () => {
       },
       hydrationProvider: 'codex',
     } as unknown as Config;
-    // 显式选了 codex（非法）→ 跳过，自动落到第一个 openai
-    expect(pickHydrationProvider(cfg)?.model).toBe('m');
+    expect(() => pickHydrationProvider(cfg)).toThrow(/API provider/);
   });
 
   it('requireApiKey：codex 不能用于需要水合 API 的命令', () => {
@@ -438,7 +458,7 @@ describe('委托型 CLI provider — pi', () => {
       },
       hydrationProvider: 'pi',
     } as unknown as Config;
-    expect(pickHydrationProvider(cfg)?.model).toBe('m');
+    expect(() => pickHydrationProvider(cfg)).toThrow(/API provider/);
   });
 
   it('requireApiKey：pi 在 CLI 侧 fail-fast（委托型 provider 仅桌面端可用）', () => {

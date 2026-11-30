@@ -1,6 +1,7 @@
 import { simpleParser, type AddressObject } from 'mailparser';
 import TurndownService from 'turndown';
 import type { Converter, ConvertMeta } from '../types.js';
+import { EmptyConversionError } from '../types.js';
 
 /**
  * `.eml` 转换器：用 mailparser 解 MIME，输出"邮件元数据 + 正文 markdown"。
@@ -27,7 +28,7 @@ import type { Converter, ConvertMeta } from '../types.js';
  *      但那个库把 <h1> 渲成大写无前缀、列表丢符号，对 LLM 不友好；turndown 输出
  *      规范的 markdown 才是 hydrator 想要的形态。所以 HTML 在则总走 turndown。
  *   2. 没有 HTML 但有 plaintext（`parsed.text`）—— 直接用（纯文本邮件本来就是干净的）
- *   3. 都没有 —— 返回空正文，让 EmptyConversionError 在上游打 dead，避免空 entry
+ *   3. 都没有 —— 普通邮件仍保留可读邮件头和附件清单；两者也为空才由上游拒绝
  *
  * 附件：v1 只列**清单**（filename + size），不抽内容也不外存
  *   - 抽 PDF 附件得递归走 pdf-parse，组合下还要回写另一个 entry，复杂度高
@@ -35,7 +36,7 @@ import type { Converter, ConvertMeta } from '../types.js';
  *   - 真要全文挖，把对应附件保存出来再单独 ingest 它即可
  *
  * 不处理：
- *   - 加密邮件（S/MIME / PGP）：mailparser 不解密；密文部分会被丢
+ *   - 加密邮件及封装 S/MIME：mailparser 不解密／展开，明确拒绝，不能仅凭邮件头报告成功
  *   - .mbox / .pst 这种容器格式：本转换器只吃单封 .eml
  *   - inline 图片：HTML→md 时 turndown 会保留 <img src="cid:...">，对 LLM 无用但
  *     无害，懒得清；想清的话宿主可以注册一个 priority>0 的 eml 覆盖
@@ -127,11 +128,24 @@ function formatBytes(n: number | undefined): string {
 
 export const emlMailparserConverter: Converter = {
   name: 'eml-mailparser',
-  version: '1',
+  version: '2',
   priority: 0,
   extensions: ['.eml'],
-  async convert({ bytes }) {
+  async convert({ bytes }, { signal }) {
+    signal?.throwIfAborted();
     const parsed = await simpleParser(bytes);
+    signal?.throwIfAborted();
+
+    // Inspect the top-level envelope, not ordinary encrypted attachments in an
+    // otherwise readable message. Detached multipart/signed bodies stay readable.
+    const header = parsed.headers.get('content-type');
+    const contentType = typeof header === 'string' ? header.split(';')[0].trim().toLowerCase()
+      : header && typeof header === 'object' && 'value' in header && typeof header.value === 'string'
+        ? header.value.toLowerCase() : '';
+    if (['application/pkcs7-mime', 'application/x-pkcs7-mime',
+      'multipart/encrypted', 'application/pgp-encrypted'].includes(contentType)) {
+      throw new EmptyConversionError('无法提取加密或封装邮件的正文，请先用邮件客户端导出可读正文后重新导入。');
+    }
 
     // ── 元数据头 ──
     const headerLines: string[] = [];

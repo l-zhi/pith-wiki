@@ -1,0 +1,604 @@
+{
+  "version": 1,
+  "id": "desktop-v1-contracts",
+  "description": "Fixed synthetic regression scenarios. Test assertions are the oracle; this is not an LLM quality score.",
+  "categories": {
+    "retrieval": 25,
+    "tools": 20,
+    "compatibility": 15,
+    "parsing": 10,
+    "recovery": 10
+  },
+  "budget": {
+    "timeoutMs": 180000,
+    "remoteModelCalls": 0
+  },
+  "cases": [
+    {
+      "id": "retrieval-01",
+      "category": "retrieval",
+      "file": "tests/source-tools.test.ts",
+      "test": "browses, finds and reads an admitted original without inventing a Wiki or mutating data",
+      "expected": "browses, finds and reads an admitted original without inventing a Wiki or mutating data"
+    },
+    {
+      "id": "retrieval-02",
+      "category": "retrieval",
+      "file": "tests/source-tools.test.ts",
+      "test": "uses retained parsed text after losing the original and keeps cancellation distinct from Wiki success",
+      "expected": "uses retained parsed text after losing the original and keeps cancellation distinct from Wiki success"
+    },
+    {
+      "id": "retrieval-03",
+      "category": "retrieval",
+      "file": "tests/source-tools.test.ts",
+      "test": "reports source collection completion separately from Wiki generation in all raw-source tool results",
+      "expected": "reports source collection completion separately from Wiki generation in all raw-source tool results"
+    },
+    {
+      "id": "retrieval-04",
+      "category": "retrieval",
+      "file": "tests/source-tools.test.ts",
+      "test": "respects collection/folder union and does not treat a source job as a pinned Wiki",
+      "expected": "respects collection/folder union and does not treat a source job as a pinned Wiki"
+    },
+    {
+      "id": "retrieval-05",
+      "category": "retrieval",
+      "file": "tests/source-tools.test.ts",
+      "test": "does not invent tags or content dates for source-only documents",
+      "expected": "does not invent tags or content dates for source-only documents"
+    },
+    {
+      "id": "retrieval-06",
+      "category": "retrieval",
+      "file": "tests/source-tools.test.ts",
+      "test": "excludes output, transcript caches and unauthorized sources from search and direct reads",
+      "expected": "excludes output, transcript caches and unauthorized sources from search and direct reads"
+    },
+    {
+      "id": "retrieval-07",
+      "category": "retrieval",
+      "file": "tests/source-tools.test.ts",
+      "test": "reports partial and unavailable source coverage and never decodes an unconverted PDF as text",
+      "expected": "reports partial and unavailable source coverage and never decodes an unconverted PDF as text"
+    },
+    {
+      "id": "retrieval-08",
+      "category": "retrieval",
+      "file": "tests/source-tools.test.ts",
+      "test": "keeps old Wiki results available when task metadata is corrupt",
+      "expected": "keeps old Wiki results available when task metadata is corrupt"
+    },
+    {
+      "id": "retrieval-09",
+      "category": "retrieval",
+      "file": "tests/source-tools.test.ts",
+      "test": "reads a legacy sidecar even when the original location was never recorded",
+      "expected": "reads a legacy sidecar even when the original location was never recorded"
+    },
+    {
+      "id": "retrieval-10",
+      "category": "retrieval",
+      "file": "tests/source-tools.test.ts",
+      "test": "resolves a stale source result to its actual Wiki and does not duplicate the result",
+      "expected": "resolves a stale source result to its actual Wiki and does not duplicate the result"
+    },
+    {
+      "id": "retrieval-11",
+      "category": "retrieval",
+      "file": "tests/source-tools.test.ts",
+      "test": "rejects mixed identities and honors cancellation before reading",
+      "expected": "rejects mixed identities and honors cancellation before reading"
+    },
+    {
+      "id": "retrieval-12",
+      "category": "retrieval",
+      "file": "tests/source-tools.test.ts",
+      "test": "returns a reopenable unique excerpt for source-only and legacy Wiki reads without writes",
+      "expected": "returns a reopenable unique excerpt for source-only and legacy Wiki reads without writes"
+    },
+    {
+      "id": "retrieval-13",
+      "category": "retrieval",
+      "file": "tests/source-tools.test.ts",
+      "test": "does not invent locations for ambiguous, absent or beyond-budget quotes",
+      "expected": "does not invent locations for ambiguous, absent or beyond-budget quotes"
+    },
+    {
+      "id": "retrieval-14",
+      "category": "retrieval",
+      "file": "tests/source-tools.test.ts",
+      "test": "returns physical PDF page information and uses a verified page to disambiguate quotes",
+      "expected": "returns physical PDF page information and uses a verified page to disambiguate quotes"
+    },
+    {
+      "id": "retrieval-15",
+      "category": "retrieval",
+      "file": "tests/source-tools.test.ts",
+      "test": "the real pi loop can search and read a failed source without hydration or queue mutation",
+      "expected": "the real pi loop can search and read a failed source without hydration or queue mutation"
+    },
+    {
+      "id": "retrieval-16",
+      "category": "retrieval",
+      "file": "tests/source-anchors.test.ts",
+      "test": "locates exact Unicode/CRLF excerpts across reading budgets without changing the original",
+      "expected": "locates exact Unicode/CRLF excerpts across reading budgets without changing the original"
+    },
+    {
+      "id": "retrieval-17",
+      "category": "retrieval",
+      "file": "tests/source-anchors.test.ts",
+      "test": "does not guess duplicate, overlapping, absent, whitespace, or oversized quotes",
+      "expected": "does not guess duplicate, overlapping, absent, whitespace, or oversized quotes"
+    },
+    {
+      "id": "retrieval-18",
+      "category": "retrieval",
+      "file": "tests/source-anchors.test.ts",
+      "test": "detects changes anywhere in the file even when the selected excerpt is unchanged",
+      "expected": "detects changes anywhere in the file even when the selected excerpt is unchanged"
+    },
+    {
+      "id": "retrieval-19",
+      "category": "retrieval",
+      "file": "tests/source-anchors.test.ts",
+      "test": "does not relocate a quote to a same-content replacement or a different physical file",
+      "expected": "does not relocate a quote to a same-content replacement or a different physical file"
+    },
+    {
+      "id": "retrieval-20",
+      "category": "retrieval",
+      "file": "tests/source-anchors.test.ts",
+      "test": "distinguishes preview coverage, missing sources, and malformed historic locators",
+      "expected": "distinguishes preview coverage, missing sources, and malformed historic locators"
+    },
+    {
+      "id": "retrieval-21",
+      "category": "retrieval",
+      "file": "tests/source-anchors.test.ts",
+      "test": "anchors retained originals after wrapper frontmatter is removed",
+      "expected": "anchors retained originals after wrapper frontmatter is removed"
+    },
+    {
+      "id": "retrieval-22",
+      "category": "retrieval",
+      "file": "tests/source-anchors.test.ts",
+      "test": "rejects a source changed during reading instead of issuing a mixed-version anchor",
+      "expected": "rejects a source changed during reading instead of issuing a mixed-version anchor"
+    },
+    {
+      "id": "retrieval-23",
+      "category": "retrieval",
+      "file": "tests/source-documents.test.ts",
+      "test": "reads and searches admitted text without creating a Wiki or changing queue bytes",
+      "expected": "reads and searches admitted text without creating a Wiki or changing queue bytes"
+    },
+    {
+      "id": "retrieval-24",
+      "category": "retrieval",
+      "file": "tests/source-documents.test.ts",
+      "test": "previews both long-form extensions supported by the text converters before any worker runs",
+      "expected": "previews both long-form extensions supported by the text converters before any worker runs"
+    },
+    {
+      "id": "retrieval-25",
+      "category": "retrieval",
+      "file": "tests/source-documents.test.ts",
+      "test": "retains a failed source after restart and original removal, then replaces its row with the real Wiki",
+      "expected": "retains a failed source after restart and original removal, then replaces its row with the real Wiki"
+    },
+    {
+      "id": "tools-01",
+      "category": "tools",
+      "file": "tests/safety.test.ts",
+      "test": "resolveSafePath — 沙箱接受 工作区根目录下的相对路径被接受",
+      "expected": "工作区根目录下的相对路径被接受"
+    },
+    {
+      "id": "tools-02",
+      "category": "tools",
+      "file": "tests/safety.test.ts",
+      "test": "resolveSafePath — 沙箱拒绝 绝对路径在沙箱外被拒绝",
+      "expected": "绝对路径在沙箱外被拒绝"
+    },
+    {
+      "id": "tools-03",
+      "category": "tools",
+      "file": "tests/safety.test.ts",
+      "test": "resolveSafePath — 沙箱拒绝 包含 .. 越过沙箱根的路径被拒绝",
+      "expected": "包含 .. 越过沙箱根的路径被拒绝"
+    },
+    {
+      "id": "tools-04",
+      "category": "tools",
+      "file": "tests/safety.test.ts",
+      "test": "resolveSafePath — 沙箱拒绝 指向沙箱外的 symlink 被 realpath 后拒绝",
+      "expected": "指向沙箱外的 symlink 被 realpath 后拒绝"
+    },
+    {
+      "id": "tools-05",
+      "category": "tools",
+      "file": "tests/safety.test.ts",
+      "test": "resolveSafePath — 沙箱拒绝 readOnly=true 时拒绝写操作（即使路径合法）",
+      "expected": "readOnly=true 时拒绝写操作（即使路径合法）"
+    },
+    {
+      "id": "tools-06",
+      "category": "tools",
+      "file": "tests/safety.test.ts",
+      "test": "resolveSafePath — 不存在路径的 realpath 攀升 写入到沙箱外的不存在路径仍被拒绝",
+      "expected": "写入到沙箱外的不存在路径仍被拒绝"
+    },
+    {
+      "id": "tools-07",
+      "category": "tools",
+      "file": "tests/safety.test.ts",
+      "test": "resolveSafePath — additionalReadPaths（扩展只读目录） 额外读目录\"扩展只读\"——写入仍被拒绝",
+      "expected": "额外读目录\"扩展只读\"——写入仍被拒绝"
+    },
+    {
+      "id": "tools-08",
+      "category": "tools",
+      "file": "tests/safety.test.ts",
+      "test": "resolveSafePath — additionalReadPaths（扩展只读目录） 额外目录内的 symlink 指向沙箱外，realpath 后被拒绝",
+      "expected": "额外目录内的 symlink 指向沙箱外，realpath 后被拒绝"
+    },
+    {
+      "id": "tools-09",
+      "category": "tools",
+      "file": "desktop/tests/mcpConnections.test.ts",
+      "test": "exposes selected tools with stable distinct names and exact schemas; approval is per call",
+      "expected": "exposes selected tools with stable distinct names and exact schemas; approval is per call"
+    },
+    {
+      "id": "tools-10",
+      "category": "tools",
+      "file": "desktop/tests/mcpConnections.test.ts",
+      "test": "rejects invalid parameters before approval and denies a readOnlyHint without user consent",
+      "expected": "rejects invalid parameters before approval and denies a readOnlyHint without user consent"
+    },
+    {
+      "id": "tools-11",
+      "category": "tools",
+      "file": "desktop/tests/mcpConnections.test.ts",
+      "test": "marks cancellation after dispatch as unknown and never reconnects or replays it",
+      "expected": "marks cancellation after dispatch as unknown and never reconnects or replays it"
+    },
+    {
+      "id": "tools-12",
+      "category": "tools",
+      "file": "desktop/tests/mcpConnections.test.ts",
+      "test": "invalid config invalidates live sockets; echoed credentials never enter descriptions or results",
+      "expected": "invalid config invalidates live sockets; echoed credentials never enter descriptions or results"
+    },
+    {
+      "id": "tools-13",
+      "category": "tools",
+      "file": "desktop/tests/mcpConnections.test.ts",
+      "test": "pi runs selected MCP tools through its real loop without schema reduction or parameter coercion",
+      "expected": "pi runs selected MCP tools through its real loop without schema reduction or parameter coercion"
+    },
+    {
+      "id": "tools-14",
+      "category": "tools",
+      "file": "desktop/tests/piCoreAgent.test.ts",
+      "test": "PiCoreAgent — pi-agent-core loop 跑 pith 工具 native tool schema is masked outbound and restored before strict execution; errors remain errors",
+      "expected": "native tool schema is masked outbound and restored before strict execution; errors remain errors"
+    },
+    {
+      "id": "tools-15",
+      "category": "tools",
+      "file": "desktop/tests/piCoreAgent.test.ts",
+      "test": "PiCoreAgent — pi-agent-core loop 跑 pith 工具 工具轮 → 最终答复：事件、工具执行、OpenAI 形状历史都对",
+      "expected": "工具轮 → 最终答复：事件、工具执行、OpenAI 形状历史都对"
+    },
+    {
+      "id": "tools-16",
+      "category": "tools",
+      "file": "desktop/tests/piCoreAgent.test.ts",
+      "test": "PiCoreAgent — pi-agent-core loop 跑 pith 工具 warns before the tool budget runs out while authorized operations can still finish",
+      "expected": "warns before the tool budget runs out while authorized operations can still finish"
+    },
+    {
+      "id": "tools-17",
+      "category": "tools",
+      "file": "desktop/tests/piCoreAgent.test.ts",
+      "test": "PiCoreAgent — pi-agent-core loop 跑 pith 工具 maxToolTurns allows exactly one final request without tools, then recovers for the next user turn",
+      "expected": "maxToolTurns allows exactly one final request without tools, then recovers for the next user turn"
+    },
+    {
+      "id": "tools-18",
+      "category": "tools",
+      "file": "desktop/tests/piCoreAgent.test.ts",
+      "test": "PiCoreAgent — pi-agent-core loop 跑 pith 工具 stops a provider that ignores the final-answer instruction without another request or tool effect",
+      "expected": "stops a provider that ignores the final-answer instruction without another request or tool effect"
+    },
+    {
+      "id": "tools-19",
+      "category": "tools",
+      "file": "tests/agent-scope.test.ts",
+      "test": "PiCoreAgent — @-mention scope 贯穿 集合 scope 注入 preamble，并传到 wiki_query 的 assembler.query",
+      "expected": "集合 scope 注入 preamble，并传到 wiki_query 的 assembler.query"
+    },
+    {
+      "id": "tools-20",
+      "category": "tools",
+      "file": "tests/agent-scope.test.ts",
+      "test": "PiCoreAgent — @-mention scope 贯穿 无 scope 时不注入 preamble，assembler.query 收到 undefined",
+      "expected": "无 scope 时不注入 preamble，assembler.query 收到 undefined"
+    },
+    {
+      "id": "compatibility-01",
+      "category": "compatibility",
+      "file": "tests/legacy-wiki-protection.test.ts",
+      "test": "legacy Wiki preservation through real ingest entry points inventories physical Wiki and sidecar bytes, duplicates and invalid files without creating an index",
+      "expected": "inventories physical Wiki and sidecar bytes, duplicates and invalid files without creating an index"
+    },
+    {
+      "id": "compatibility-02",
+      "category": "compatibility",
+      "file": "tests/legacy-wiki-protection.test.ts",
+      "test": "legacy Wiki preservation through real ingest entry points reconciles legacy force=true pending jobs without hydration, including missing originals",
+      "expected": "reconciles legacy force=true pending jobs without hydration, including missing originals"
+    },
+    {
+      "id": "compatibility-03",
+      "category": "compatibility",
+      "file": "tests/legacy-wiki-protection.test.ts",
+      "test": "legacy Wiki preservation through real ingest entry points reconciles legacy force=true running jobs without hydration, including missing originals",
+      "expected": "reconciles legacy force=true running jobs without hydration, including missing originals"
+    },
+    {
+      "id": "compatibility-04",
+      "category": "compatibility",
+      "file": "tests/legacy-wiki-protection.test.ts",
+      "test": "legacy Wiki preservation through real ingest entry points finds prior sources even when another legacy file has the same ID",
+      "expected": "finds prior sources even when another legacy file has the same ID"
+    },
+    {
+      "id": "compatibility-05",
+      "category": "compatibility",
+      "file": "tests/legacy-wiki-protection.test.ts",
+      "test": "legacy Wiki preservation through real ingest entry points reuses a source through wiki_ingest before any model call, regardless of destination collection",
+      "expected": "reuses a source through wiki_ingest before any model call, regardless of destination collection"
+    },
+    {
+      "id": "compatibility-06",
+      "category": "compatibility",
+      "file": "tests/legacy-wiki-protection.test.ts",
+      "test": "legacy Wiki preservation through real ingest entry points explicit regeneration saves a separate Wiki and retains all original bytes",
+      "expected": "explicit regeneration saves a separate Wiki and retains all original bytes"
+    },
+    {
+      "id": "compatibility-07",
+      "category": "compatibility",
+      "file": "tests/legacy-wiki-protection.test.ts",
+      "test": "legacy Wiki preservation through real ingest entry points generated IDs cannot overwrite an unparseable existing file",
+      "expected": "generated IDs cannot overwrite an unparseable existing file"
+    },
+    {
+      "id": "compatibility-08",
+      "category": "compatibility",
+      "file": "tests/legacy-wiki-protection.test.ts",
+      "test": "legacy file identity and index freshness keeps duplicate IDs in the same directory, resolves by physical path and refuses ambiguous writes",
+      "expected": "keeps duplicate IDs in the same directory, resolves by physical path and refuses ambiguous writes"
+    },
+    {
+      "id": "compatibility-09",
+      "category": "compatibility",
+      "file": "tests/legacy-wiki-protection.test.ts",
+      "test": "legacy file identity and index freshness persists both duplicates without inventing a link target or dropping one on restart",
+      "expected": "persists both duplicates without inventing a link target or dropping one on restart"
+    },
+    {
+      "id": "compatibility-10",
+      "category": "compatibility",
+      "file": "tests/legacy-wiki-protection.test.ts",
+      "test": "legacy file identity and index freshness reads a moved or renamed Wiki at its actual location without rewriting stale frontmatter",
+      "expected": "reads a moved or renamed Wiki at its actual location without rewriting stale frontmatter"
+    },
+    {
+      "id": "compatibility-11",
+      "category": "compatibility",
+      "file": "tests/output-files.test.ts",
+      "test": "discovers existing mixed output formats by metadata alone without indexing or changing any file",
+      "expected": "discovers existing mixed output formats by metadata alone without indexing or changing any file"
+    },
+    {
+      "id": "compatibility-12",
+      "category": "compatibility",
+      "file": "tests/output-files.test.ts",
+      "test": "keeps transcripts, hidden caches, staged files and other collections out of outputs",
+      "expected": "keeps transcripts, hidden caches, staged files and other collections out of outputs"
+    },
+    {
+      "id": "compatibility-13",
+      "category": "compatibility",
+      "file": "tests/lark-import.test.ts",
+      "test": "queues the original Markdown with full reference metadata and generates Wiki only once",
+      "expected": "queues the original Markdown with full reference metadata and generates Wiki only once"
+    },
+    {
+      "id": "compatibility-14",
+      "category": "compatibility",
+      "file": "tests/weread-import.test.ts",
+      "test": "reimports across a collection change and process reload without rewriting source or Wiki or calling a model",
+      "expected": "reimports across a collection change and process reload without rewriting source or Wiki or calling a model"
+    },
+    {
+      "id": "compatibility-15",
+      "category": "compatibility",
+      "file": "tests/weread-import.test.ts",
+      "test": "marks changed remote content without overwriting the original, resetting work, or rehydrating Wiki",
+      "expected": "marks changed remote content without overwriting the original, resetting work, or rehydrating Wiki"
+    },
+    {
+      "id": "parsing-01",
+      "category": "parsing",
+      "file": "tests/pdf-pages.test.ts",
+      "test": "extracts real physical pages with blank leading/middle/trailing pages intact",
+      "expected": "extracts real physical pages with blank leading/middle/trailing pages intact"
+    },
+    {
+      "id": "parsing-02",
+      "category": "parsing",
+      "file": "tests/pdf-pages.test.ts",
+      "test": "collects, restarts, searches an exact page, and explicitly generates Wiki after the PDF disappears",
+      "expected": "collects, restarts, searches an exact page, and explicitly generates Wiki after the PDF disappears"
+    },
+    {
+      "id": "parsing-03",
+      "category": "parsing",
+      "file": "tests/pdf-pages.test.ts",
+      "test": "keeps old PDFs/Wiki/sidecars byte-identical and never invents page maps for legacy text",
+      "expected": "keeps old PDFs/Wiki/sidecars byte-identical and never invents page maps for legacy text"
+    },
+    {
+      "id": "parsing-04",
+      "category": "parsing",
+      "file": "tests/pdf-pages.test.ts",
+      "test": "rejects an all-empty PDF before any model call and honors pre-cancelled conversion",
+      "expected": "rejects an all-empty PDF before any model call and honors pre-cancelled conversion"
+    },
+    {
+      "id": "parsing-05",
+      "category": "parsing",
+      "file": "tests/converters.test.ts",
+      "test": "内置 passthrough 转换器 markdown-passthrough preserves long Chinese text and tables exactly",
+      "expected": "markdown-passthrough preserves long Chinese text and tables exactly"
+    },
+    {
+      "id": "parsing-06",
+      "category": "parsing",
+      "file": "tests/converters.test.ts",
+      "test": "html-turndown 把 H1 + 加粗转成 markdown",
+      "expected": "把 H1 + 加粗转成 markdown"
+    },
+    {
+      "id": "parsing-07",
+      "category": "parsing",
+      "file": "tests/converters.test.ts",
+      "test": "docx-mammoth 非法 docx 字节被 mammoth 拒绝",
+      "expected": "非法 docx 字节被 mammoth 拒绝"
+    },
+    {
+      "id": "parsing-08",
+      "category": "parsing",
+      "file": "tests/converters.test.ts",
+      "test": "eml-mailparser CJK subject + 正文：UTF-8 不出乱码",
+      "expected": "CJK subject + 正文：UTF-8 不出乱码"
+    },
+    {
+      "id": "parsing-09",
+      "category": "parsing",
+      "file": "tests/image-processing.test.ts",
+      "test": "retains only a fully validated original, before OCR, and reuses it on explicit retry after source loss",
+      "expected": "retains only a fully validated original, before OCR, and reuses it on explicit retry after source loss"
+    },
+    {
+      "id": "parsing-10",
+      "category": "parsing",
+      "file": "tests/image-processing.test.ts",
+      "test": "does not preserve an incomplete image as the immutable source or send it to OCR/model",
+      "expected": "does not preserve an incomplete image as the immutable source or send it to OCR/model"
+    },
+    {
+      "id": "recovery-01",
+      "category": "recovery",
+      "file": "tests/source-processing.test.ts",
+      "test": "collects readable source without a model, survives restart and original loss, and remains searchable",
+      "expected": "collects readable source without a model, survives restart and original loss, and remains searchable"
+    },
+    {
+      "id": "recovery-02",
+      "category": "recovery",
+      "file": "tests/source-processing.test.ts",
+      "test": "recovers interrupted source collection by checking its receipt, without replaying parsing or requesting a Wiki",
+      "expected": "recovers interrupted source collection by checking its receipt, without replaying parsing or requesting a Wiki"
+    },
+    {
+      "id": "recovery-03",
+      "category": "recovery",
+      "file": "tests/source-processing.test.ts",
+      "test": "does not publish a model result if the retained input changes during generation",
+      "expected": "does not publish a model result if the retained input changes during generation"
+    },
+    {
+      "id": "recovery-04",
+      "category": "recovery",
+      "file": "tests/source-processing.test.ts",
+      "test": "keeps retained source after cancellation and rejects a late model result",
+      "expected": "keeps retained source after cancellation and rejects a late model result"
+    },
+    {
+      "id": "recovery-05",
+      "category": "recovery",
+      "file": "tests/source-processing.test.ts",
+      "test": "requires retry after generation failure and reuses the retained text, without another collection or duplicate task",
+      "expected": "requires retry after generation failure and reuses the retained text, without another collection or duplicate task"
+    },
+    {
+      "id": "recovery-06",
+      "category": "recovery",
+      "file": "tests/source-processing.test.ts",
+      "test": "does not save a late parsing receipt after source collection is cancelled",
+      "expected": "does not save a late parsing receipt after source collection is cancelled"
+    },
+    {
+      "id": "recovery-07",
+      "category": "recovery",
+      "file": "tests/source-processing.test.ts",
+      "test": "reuses an existing Wiki before source parsing even for old force jobs or a missing source",
+      "expected": "reuses an existing Wiki before source parsing even for old force jobs or a missing source"
+    },
+    {
+      "id": "recovery-08",
+      "category": "recovery",
+      "file": "tests/source-processing.test.ts",
+      "test": "snapshots the selected processing mode at admission, leaving existing and legacy jobs unchanged",
+      "expected": "snapshots the selected processing mode at admission, leaving existing and legacy jobs unchanged"
+    },
+    {
+      "id": "recovery-09",
+      "category": "recovery",
+      "file": "tests/queue-concurrency.test.ts",
+      "test": "serializes real processes so increments and unrelated jobs are never lost",
+      "expected": "serializes real processes so increments and unrelated jobs are never lost"
+    },
+    {
+      "id": "recovery-10",
+      "category": "recovery",
+      "file": "tests/queue-concurrency.test.ts",
+      "test": "recovers a killed writer without publishing its partial state, even with competing reapers",
+      "expected": "recovers a killed writer without publishing its partial state, even with competing reapers"
+    }
+  ],
+  "oracleFiles": {
+    "desktop/tests/fixtures/hold-source.swift": "783cba2aa9d395836d805c04388c56389a90459c6f163c7d172c562b28bb7ff8",
+    "desktop/tests/fixtures/image-text.swift": "906e406b036f6429eb6a4e8658c12fc896bfa5ce3290cef3e4ab132af1936f90",
+    "desktop/tests/fixtures/pi-json-mode.jsonl": "8440e0934c21d5bdafd89aa408c8b11b5af92d379000bc9060cfb7cc2c21b543",
+    "desktop/tests/mcpConnections.test.ts": "e5d3d0e5f81ce74daa3ea23dde33c35bddf6e8d5e2e98620dddb390610449169",
+    "desktop/tests/piCoreAgent.test.ts": "f41dd4a29d77925bcdc5ceb6ddd4d0aa859da72334e7b61317e59d64670995ba",
+    "tests/agent-scope.test.ts": "ff69a05b3dc9e6f58efa13a3c4e1830efd48c67bb18f672c7ca71c923a9d31e7",
+    "tests/converters.test.ts": "92d8d1dbe516b2df3b1733acdbb6f2eaf5a51463a1eb71c3e579fcaa08d9022f",
+    "tests/fixtures/lark-cli.mjs": "7748f45ab5e7307183c382193a6863d87f8189eb6b3a71290be1886877a54091",
+    "tests/fixtures/mcp-oauth.ts": "b8e9055b1fca96913efb7629623166f892341e8bcb0a7050fc9def5f6431c517",
+    "tests/fixtures/mcp-server.ts": "0bf4e25a5f31af9e8662dd73f0982da254872bddbc1a38190a9c06094230d497",
+    "tests/fixtures/pdf.ts": "1e09df8be1c09496ed6b2a5a9e554a731da64a01b013fb6130508a5646e1d755",
+    "tests/fixtures/queue-mutation-worker.ts": "f025d4dede8233d23ae1dffec28b2041e8ec14545dbc4de100e19408714ce95c",
+    "tests/image-processing.test.ts": "1d67af19763aeb706c26bc8d483eb3bf0bcd77a6eb894c916f4e5fca212b6140",
+    "tests/lark-import.test.ts": "2faa31b4dcc221c47bfc429418bcd472c74dd158d6e8fcc2e0b423cc9edab76f",
+    "tests/legacy-wiki-protection.test.ts": "c2bcf970c6654dc51f3062b9c81f62d0f2737ef8ef356ba3c2fc3fd064a3f7ab",
+    "tests/output-files.test.ts": "6705a7144a89c9b816b8f3e3ad050f38f44eeec8391cdb769d458df104a5cbde",
+    "tests/pdf-pages.test.ts": "10ca2f0bb7feb9da9d954350b1c9f88c2137accdb93b694af65642aeed08c94e",
+    "tests/queue-concurrency.test.ts": "2961491cfeca12906d6fc6bad62fac69e9afb8a94080a6ae604739fc1dadb1c2",
+    "tests/safety.test.ts": "365728c3c48894d34feec5f03b706d53e2c4fd0f8a2651418e0f73664f8bb609",
+    "tests/source-anchors.test.ts": "89ebf51f5633b7a4221e95fc1d572752a9b2168645a6dd18377bd72caafbee06",
+    "tests/source-documents.test.ts": "750ef772a8259c10266cee412b565457a39d3e6d7d28b7458f411cbd88e58642",
+    "tests/source-processing.test.ts": "66fc47fee99cac6d6c79764c107cf51c84127f0221864bcac712dd4dd9d0c9ef",
+    "tests/source-tools.test.ts": "3712a362875138da4975bfde58c4fb220268b69128e3c47edccf805c0cdf1c58",
+    "tests/weread-import.test.ts": "d1c2f99ad4d8d2a41c3915145a94359e9d807d72730030f1ba80304a55184992"
+  }
+}

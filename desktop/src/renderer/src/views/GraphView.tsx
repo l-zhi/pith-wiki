@@ -1,83 +1,35 @@
 import React from 'react';
 import Graph from 'graphology';
-import forceAtlas2 from 'graphology-layout-forceatlas2';
 import { circular } from 'graphology-layout';
 import Sigma from 'sigma';
-import { animateNodes } from 'sigma/utils';
-import { ChevronDown, Layers, RefreshCw, Sparkles, Waypoints } from 'lucide-react';
+import { ChevronDown, Layers, Waypoints, X, ArrowUpRight } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { Button, Switch } from '../ds';
+import { Button } from '../ds';
 import { useStore } from '../store';
+import { graphEase, GraphDragMotion, type GraphLayoutInput, type GraphPositions } from '../graphMotion';
+import { graphLayoutCache } from '../graphLayoutCache';
 import type { GraphDTO } from '../../../shared/protocol';
 
 /**
  * 关系图谱（grill 共识）：sigma.js(WebGL) + graphology，ForceAtlas2 固定轮次布局。
  * GraphCanvas 为全局图与 Reader 局部图共用：hover 高亮邻居（其余淡出）、拖拽、
- * 点击跳 Reader、节点大小=度数、按集合着色；主题切换时重建（颜色读 CSS 变量）。
+ * 点击固定关系并列出文章，显式打开 Reader、节点大小=度数、统一淡红配色；主题切换时重建（颜色读 CSS 变量）。
  */
 
-/* ───────── 配色 ─────────
- * 按集合上色（两套主题专属调色板，同一索引 = 同一色相，换主题色相一致）：
- *   - 浅色模式：中深饱和（白底上清晰、互相可辨）。
- *   - 深色模式：鲜亮（暗底上跳出）。
- * 必须返回 #hex —— sigma v3 的 parseColor 只认 #hex / rgb() / 命名色，
- * 不解析 hsl()（遇到会回退成纯黑，这正是旧版节点全黑的原因）。
- */
-/** 深色模式集合调色板：色相均匀、暗底上鲜亮可辨。 */
-const PALETTE_DARK: readonly string[] = [
-  '#ff8589', '#ff9d52', '#f3cb45', '#aede5f', '#69d97e', '#3ed3c2',
-  '#4ec6f0', '#7aa0ff', '#9c8cff', '#c08cff', '#f084d8', '#ff85a8',
-];
-
-/** 浅色模式集合调色板：与深色版同色相顺序，但中深饱和，适配白底。 */
-const PALETTE_LIGHT: readonly string[] = [
-  '#e5484d', '#e7600a', '#b08600', '#5d9a13', '#2f9e44', '#0d9488',
-  '#0892c8', '#2f6bd6', '#5b4ae0', '#8b3ce0', '#bb359f', '#d23d6a',
-];
-
-function palette(dark: boolean): readonly string[] {
-  return dark ? PALETTE_DARK : PALETTE_LIGHT;
+/** Soft pith red graph palette in both themes. Collection filters remain independent of color. */
+export function collectionColor(_name: string, dark: boolean): string {
+  return dark ? '#d88a91' : '#eaa0a6';
 }
 
-function hashName(name: string): number {
-  let h = 0;
-  for (const ch of name) h = (h * 31 + (ch.codePointAt(0) ?? 0)) >>> 0;
-  return h;
-}
-
-/** 无状态按名取色（hash 选板内颜色）。局部图/兜底用。 */
-export function collectionColor(name: string, dark: boolean): string {
-  const p = palette(dark);
-  return p[hashName(name) % p.length];
-}
-
-/**
- * 按集合顺序分配颜色：前 12 个集合颜色互不相同（之后循环复用）。
- * 返回 collection → #hex 取色函数；全局图与图例共用，确保同色。
- */
 export function makeCollectionPalette(
-  collections: readonly string[],
+  _collections: readonly string[],
   dark: boolean,
 ): (collection: string) => string {
-  const p = palette(dark);
-  const map = new Map<string, string>();
-  collections.forEach((name, i) => map.set(name, p[i % p.length]));
-  return (collection) => map.get(collection) ?? collectionColor(collection, dark);
+  return name => collectionColor(name, dark);
 }
 
-/** hover 时关联节点的浅红色（比强调红更淡，作“次级关联”提示）。 */
 function neighborColor(dark: boolean): string {
-  return dark ? '#ff9aa0' : '#ef9499';
-}
-
-/** 两个 #rrggbb 颜色按 t∈[0,1] 线性插值（展开动画里节点“点亮”用）。 */
-function lerpHex(a: string, b: string, t: number): string {
-  const pa = parseInt(a.slice(1), 16);
-  const pb = parseInt(b.slice(1), 16);
-  const r = Math.round(((pa >> 16) & 255) + (((pb >> 16) & 255) - ((pa >> 16) & 255)) * t);
-  const g = Math.round(((pa >> 8) & 255) + (((pb >> 8) & 255) - ((pa >> 8) & 255)) * t);
-  const bl = Math.round((pa & 255) + ((pb & 255) - (pa & 255)) * t);
-  return '#' + ((1 << 24) | (r << 16) | (g << 8) | bl).toString(16).slice(1);
+  return dark ? '#e46974' : '#ce4c59';
 }
 
 function cssVar(name: string): string {
@@ -86,6 +38,17 @@ function cssVar(name: string): string {
 
 function isDarkTheme(): boolean {
   return document.documentElement.getAttribute('data-theme') === 'dark';
+}
+
+function subscribeTheme(onChange: () => void): () => void {
+  const observer = new MutationObserver(onChange);
+  observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+  return () => observer.disconnect();
+}
+
+/** Subscribe to the applied theme, after App resolves explicit/system preferences. */
+function useDarkTheme(): boolean {
+  return React.useSyncExternalStore(subscribeTheme, isDarkTheme);
 }
 
 /* ───────── GraphCanvas ───────── */
@@ -97,11 +60,12 @@ interface CanvasProps {
   depth?: number;
   hiddenCollections?: Set<string>;
   showOrphans?: boolean;
-  /** 集合 → #hex 取色；缺省按名 hash（局部图用）。全局图传入有序调色板以避免撞色。 */
+  /** 集合 → #hex 取色；全局图与局部图默认使用同一淡红配色。 */
   colorOf?: (collection: string) => string;
-  /** 每次自增触发一次“炫酷展开”长动画（仅全局图用）。 */
+  /** 每次自增触发一次缓动显现动画（仅全局图用）。 */
   replayNonce?: number;
   onOpenEntry: (id: string) => void;
+  onRenderFailure?: () => void;
   style?: React.CSSProperties;
 }
 
@@ -114,33 +78,32 @@ export function GraphCanvas({
   colorOf,
   replayNonce = 0,
   onOpenEntry,
+  onRenderFailure,
   style,
 }: CanvasProps) {
   const containerRef = React.useRef<HTMLDivElement>(null);
-  const theme = useStore((s) => s.theme); // 触发亮暗重建
-  const [themeTick, setThemeTick] = React.useState(0);
+  const { t } = useTranslation();
+  const [renderError, setRenderError] = React.useState(false);
+  const [layoutPending, setLayoutPending] = React.useState(false);
+  const [selection, setSelection] = React.useState<{ node: string; neighbors: string[] } | null>(null);
+  const clearSelection = React.useRef<() => void>(() => {});
+  const dark = useDarkTheme();
   const prevNonce = React.useRef(replayNonce); // 区分“点击展开”与主题/数据变化导致的重建
-
-  // auto 模式下系统切换主题不经过 store：观察 data-theme 属性变化
-  React.useEffect(() => {
-    const mo = new MutationObserver(() => setThemeTick((n) => n + 1));
-    mo.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
-    return () => mo.disconnect();
-  }, []);
 
   React.useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
 
-    const dark = isDarkTheme();
+    setRenderError(false);
+    setSelection(null);
+    setLayoutPending(false);
     const colorFor = colorOf ?? ((c: string) => collectionColor(c, dark));
-    const accentRaw = cssVar('--accent');
-    const hiNode = accentRaw.startsWith('#') ? accentRaw : '#e11d2a'; // hover/点亮强调红（保证 #hex 供插值）
-    const nbNode = neighborColor(dark); // 关联节点浅红
+    const hiNode = dark ? '#ed4555' : '#b3101c';
+    const nbNode = neighborColor(dark);
     const labelColor = cssVar('--text-secondary') || (dark ? '#aeaeb2' : '#6e6e73');
-    const fadeNode = dark ? 'rgba(150,150,158,0.14)' : 'rgba(60,60,67,0.10)';
-    const edgeColor = dark ? 'rgba(120,120,132,0.55)' : 'rgba(60,60,67,0.32)';
-    const edgeHi = hiNode; // hover 节点的边：红色
+    const fadeNode = dark ? '#70464d' : '#f0cdd0';
+    const edgeColor = dark ? '#653d44' : '#ecd2d5';
+    const edgeHi = dark ? '#d65361' : '#c94452';
 
     /* —— 建图（含 local BFS / 过滤） —— */
     const adj = new Map<string, string[]>();
@@ -175,125 +138,74 @@ export function GraphCanvas({
       graph.addNode(n.id, {
         label: n.title,
         collection: n.collection,
-        size: rootId && n.id === rootId ? 10 : 2.5 + Math.sqrt(n.degree) * 1.4,
+        size: rootId && n.id === rootId ? 8 : Math.min(7, 2 + Math.sqrt(n.degree) * 0.65),
         color: colorFor(n.collection),
       });
     }
     for (const e of data.edges) {
       if (!graph.hasNode(e.source) || !graph.hasNode(e.target)) continue;
       try {
-        graph.addEdge(e.source, e.target, { size: dark ? 0.3 : 1.4 });
+        graph.addEdge(e.source, e.target, { size: 0.5 });
       } catch {
         /* 平行边忽略 */
       }
     }
     if (graph.order === 0) return;
 
-    /* —— BFS 层级 + 连通分量：每个分量从最高度节点起算 BFS 距离=层；孤点自成 0 层、单独分量。
-     *    常规入场按“层”逐步揭开；展开动画按“分量(小→大) + 层”依次点亮（一个个、一层层）。 —— */
-    const layer = new Map<string, number>();
-    const comp = new Map<string, number>();
-    const compSize = new Map<number, number>();
-    {
-      const remaining = new Set(graph.nodes());
-      const order = rootId
-        ? [rootId, ...graph.nodes().filter((id) => id !== rootId)]
-        : graph.nodes().sort((a, b) => graph.degree(b) - graph.degree(a));
-      let cid = 0;
-      for (const seed of order) {
-        if (!remaining.has(seed)) continue;
-        layer.set(seed, 0);
-        comp.set(seed, cid);
-        remaining.delete(seed);
-        let frontier = [seed];
-        let d = 0;
-        let size = 1;
-        while (frontier.length) {
-          const next: string[] = [];
-          for (const id of frontier)
-            for (const nb of graph.neighbors(id))
-              if (remaining.has(nb)) {
-                remaining.delete(nb);
-                layer.set(nb, d + 1);
-                comp.set(nb, cid);
-                size++;
-                next.push(nb);
-              }
-          frontier = next;
-          d++;
-        }
-        compSize.set(cid, size);
-        cid++;
-      }
-    }
-    let maxLayer = 0;
-    for (const v of layer.values()) maxLayer = Math.max(maxLayer, v);
-
-    /* —— 揭示进度度量（0..1），动画推进 eased 到该值时点亮节点 —— */
     const isReplay = replayNonce !== prevNonce.current;
     prevNonce.current = replayNonce;
-    const revealMetric = new Map<string, number>();
-    if (isReplay) {
-      // 分量按大小降序：先点亮居中的大簇（相机此时正放大对准中心），再随相机拉远显现小簇/孤点；同分量内由内向外（层）
-      const compsBySize = [...compSize.entries()].sort((a, b) => b[1] - a[1]).map(([id]) => id);
-      const slotOf = new Map<number, number>();
-      compsBySize.forEach((id, i) => slotOf.set(id, i));
-      const nComp = Math.max(1, compsBySize.length);
-      graph.forEachNode((id) => {
-        const slot = slotOf.get(comp.get(id) ?? 0) ?? 0;
-        const inner = Math.min(0.9, (layer.get(id) ?? 0) / (maxLayer + 1));
-        revealMetric.set(id, (slot + inner) / nComp);
-      });
-    } else {
-      const denom = Math.max(1, maxLayer);
-      graph.forEachNode((id) => revealMetric.set(id, (layer.get(id) ?? 0) / denom));
-    }
-    const sortedNodes = graph.nodes().sort((a, b) => (revealMetric.get(a) ?? 0) - (revealMetric.get(b) ?? 0));
+    // Reveal in breadth-first order, keeping the settled layout and sizes stable.
+    container.style.opacity = '0';
 
-    /* —— 布局：环形种子；FA2 不再一次性同步跑（会卡死主线程），改为分帧逐块计算。
-     *    强排斥 + 低重力 + 出度归一（hub 居中、叶子向外）→ 簇间留白、每簇放射状，
-     *    避免挤成一团（对照 Obsidian 的舒展观感）。 —— */
+    const revealOrder: string[] = [];
+    const visited = new Set<string>();
+    const revealParent = new Map<string, string>();
+    const seeds = graph.nodes().sort((a, b) => graph.degree(b) - graph.degree(a));
+    if (rootId && graph.hasNode(rootId)) seeds.unshift(rootId);
+    for (const seed of seeds) {
+      if (visited.has(seed)) continue;
+      const queue = [seed];
+      visited.add(seed);
+      for (let i = 0; i < queue.length; i++) {
+        const node = queue[i];
+        revealOrder.push(node);
+        for (const neighbor of graph.neighbors(node)) {
+          if (!visited.has(neighbor)) { visited.add(neighbor); revealParent.set(neighbor, node); queue.push(neighbor); }
+        }
+      }
+    }
+    const stagger = Math.min(isReplay ? 4000 : rootId ? 900 : 2400, Math.max(0, graph.order - 1) * 50);
+    const revealDelay = new Map(revealOrder.map((id, index) => [id, index / Math.max(1, graph.order - 1) * stagger]));
+    let elapsed = -1;
     circular.assign(graph);
-    const fa2Settings = {
-      ...forceAtlas2.inferSettings(graph),
-      scalingRatio: rootId ? 10 : 18, // 排斥力：越大簇间越松、留白越多
-      gravity: rootId ? 1 : 0.4, // 重力：越小各连通分量越分散
-      outboundAttractionDistribution: true, // hub 向心、叶子外扩，形成放射圆形
-    };
 
     /* —— 渲染 —— */
     let hovered: string | null = null;
+    let pinned: string | null = null;
     let neighbors = new Set<string>();
     let dragged: string | null = null;
     let dragMoved = false;
-    const revealAt = new Map<string, number>(); // 节点被点亮的时间戳（未点亮=隐藏）
-    let nowTs = 0; // 当前帧时间戳，供 reducer 算点亮进度
-    const POP_MS = 460; // 节点“点亮”弹入时长（展开动画用）
-    const sigma = new Sigma(graph, container, {
+    let sigma: Sigma;
+    try { sigma = new Sigma(graph, container, {
       labelColor: { color: labelColor },
       labelFont: 'system-ui, sans-serif',
       labelSize: 11,
-      labelRenderedSizeThreshold: rootId ? 0 : 7,
+      labelRenderedSizeThreshold: rootId ? 0 : 9,
+      labelDensity: rootId ? 1 : 0.12,
+      hideLabelsOnMove: true,
+      hideEdgesOnMove: false,
       defaultEdgeColor: edgeColor,
       // 边的屏幕最小像素厚度（默认 1.7 会把细 size 顶起来）：深色调细
-      minEdgeThickness: dark ? 0.8 : 1.2,
+      minEdgeThickness: 0.7,
       allowInvalidContainer: true,
       // 自带交互的缓动手感：缩放/双击/平移惯性都给足时长。
-      zoomDuration: 260,
+      zoomDuration: 380,
       doubleClickZoomingDuration: 320,
-      inertiaDuration: 240,
+      inertiaDuration: 420,
       inertiaRatio: 3,
       nodeReducer(node, attrs) {
-        const at = revealAt.get(node);
-        if (at === undefined) return { ...attrs, hidden: true }; // 尚未点亮
-        if (isReplay) {
-          const e = Math.min(1, (nowTs - at) / POP_MS);
-          if (e < 1) {
-            const k = 1 - Math.pow(1 - e, 2); // easeOut：由小变大、红→本色
-            return { ...attrs, size: (attrs.size as number) * (0.15 + 0.85 * k), color: lerpHex(hiNode, attrs.color as string, k), zIndex: 5 };
-          }
-        }
-        if (node === dragged) return { ...attrs, size: (attrs.size as number) * 1.45, color: hiNode, highlighted: true, zIndex: 3 };
+        if (elapsed < (revealDelay.get(node) ?? 0)) return { ...attrs, hidden: true };
+        if (node === dragged) return { ...attrs, color: hiNode, highlighted: true, zIndex: 3 };
         if (!hovered) return attrs;
         if (node === hovered) return { ...attrs, color: hiNode, zIndex: 2, highlighted: true };
         if (neighbors.has(node)) return { ...attrs, color: nbNode, zIndex: 1 };
@@ -301,83 +213,140 @@ export function GraphCanvas({
       },
       edgeReducer(edge, attrs) {
         const [s, t] = graph.extremities(edge);
-        if (!revealAt.has(s) || !revealAt.has(t)) return { ...attrs, hidden: true }; // 两端都点亮才连线
+        const delay = Math.max(revealDelay.get(s) ?? 0, revealDelay.get(t) ?? 0) + 150;
+        if (elapsed < delay) return { ...attrs, hidden: true };
         if (!hovered) return attrs;
-        if (s === hovered || t === hovered) return { ...attrs, color: edgeHi, size: 2.6 };
+        if (s === hovered || t === hovered) return { ...attrs, color: edgeHi, size: 1.2 };
         return { ...attrs, hidden: true };
       },
     });
 
-    /* —— 动画驱动：常规入场 3s（cubic ease-out），点击“展开动画”10s（smoothstep + 逐节点点亮）。
-     *    按缓动进度沿 sortedNodes 依次点亮，FA2 同步 settle；rAF 时间戳保证墙钟时长准确。 —— */
-    const CHUNK = rootId ? 4 : 5; // 每帧 FA2 迭代轮数
-    const DURATION = isReplay ? 10000 : rootId ? 1200 : 3000;
-    const ZOOM_FROM = 0.32; // 展开动画起始相机比例（放大）→ 1（贴合全图）
-    const ZOOM_SMOOTH = 0.1; // 缩放缓动系数（指数平滑：越小越柔、跟随越慢）
-    let startTs = 0;
-    let rafId = 0;
-    let ptr = 0;
-    let camRatio = ZOOM_FROM;
-    if (isReplay) sigma.getCamera().setState({ x: 0.5, y: 0.5, ratio: ZOOM_FROM });
+    } catch {
+      container.replaceChildren();
+      setRenderError(true);
+      onRenderFailure?.();
+      return;
+    }
 
-    const tick = (ts: number) => {
-      if (!startTs) startTs = ts;
-      nowTs = ts;
-      const p = Math.min(1, (ts - startTs) / DURATION);
-      const eased = isReplay ? p * p * (3 - 2 * p) : 1 - Math.pow(1 - p, 3); // 展开:smoothstep；常规:cubic-out
-      while (ptr < sortedNodes.length && (revealMetric.get(sortedNodes[ptr]) ?? 0) <= eased) {
-        revealAt.set(sortedNodes[ptr], ts);
-        ptr++;
+    // Nodes unfold along their parent links; the overall bounds and camera stay fixed.
+    const NODE_MOTION_MS = 1600;
+    const DURATION = stagger + NODE_MOTION_MS;
+    let layoutScale = 1;
+    let finishReveal: (() => void) | undefined;
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    let rafId = 0;
+    let disposed = false;
+    let worker: Worker | undefined;
+    const startAnimation = (positions: GraphPositions) => {
+      if (disposed) return;
+      setLayoutPending(false);
+      const points = Object.values(positions);
+      const xs = points.map(p => p.x), ys = points.map(p => p.y);
+      const minX = Math.min(...xs), maxX = Math.max(...xs), minY = Math.min(...ys), maxY = Math.max(...ys);
+      sigma.setCustomBBox({ x: [minX - 1, maxX + 1], y: [minY - 1, maxY + 1] });
+      layoutScale = Math.max(maxX - minX, maxY - minY, 1);
+      const distance = Math.max(maxX - minX, maxY - minY) * 0.055;
+      const origins: GraphPositions = Object.create(null);
+      for (const id of revealOrder) {
+        const target = positions[id];
+        const parent = positions[revealParent.get(id) ?? ''];
+        const dx = parent ? target.x - parent.x : 0;
+        const dy = parent ? target.y - parent.y : -distance;
+        const length = Math.hypot(dx, dy);
+        const offset = parent ? Math.min(distance, length * 0.65) : distance * 0.65;
+        origins[id] = length ? { x: target.x - dx / length * offset, y: target.y - dy / length * offset } : target;
       }
-      if (isReplay) {
-        // 缩放与“画面中点的个数”联动：目标比例由已点亮占比决定，再指数平滑缓动跟随
-        const frac = sortedNodes.length ? ptr / sortedNodes.length : 1;
-        const targetRatio = ZOOM_FROM + (1 - ZOOM_FROM) * frac;
-        camRatio += (targetRatio - camRatio) * ZOOM_SMOOTH;
-        sigma.getCamera().setState({ x: 0.5, y: 0.5, ratio: camRatio });
-      }
-      forceAtlas2.assign(graph, { iterations: CHUNK, settings: fa2Settings });
-      sigma.refresh();
-      // 展开动画要多跑 POP_MS，让最后点亮的节点把弹入动画走完
-      const done = p >= 1 && (!isReplay || ts - startTs >= DURATION + POP_MS);
-      if (!done) rafId = requestAnimationFrame(tick);
-      else {
+      // This graph belongs only to the canvas. Batch coordinate writes before one
+      // Sigma refresh instead of triggering graph events plus a second full refresh.
+      const assignPositions = (next: GraphPositions) => {
+        for (const [id, point] of Object.entries(next)) Object.assign(graph.getNodeAttributes(id), point);
+      };
+      assignPositions(reducedMotion ? positions : origins);
+      container.style.opacity = '1';
+      finishReveal = () => {
+        if (rafId) cancelAnimationFrame(rafId);
         rafId = 0;
-        if (isReplay) sigma.getCamera().animatedReset({ duration: 300 }); // 收尾精确贴合全图
-      }
+        elapsed = DURATION;
+        sigma.scheduleRefresh();
+        finishReveal = undefined;
+      };
+      let startTs: number | undefined;
+      const tick = (ts: number) => {
+        if (disposed) return;
+        startTs ??= ts;
+        elapsed = reducedMotion ? DURATION : Math.min(DURATION, ts - startTs);
+        for (const id of revealOrder) {
+          const ease = graphEase((elapsed - (revealDelay.get(id) ?? 0)) / NODE_MOTION_MS);
+          const from = origins[id], target = positions[id];
+          const attrs = graph.getNodeAttributes(id);
+          attrs.x = from.x + (target.x - from.x) * ease;
+          attrs.y = from.y + (target.y - from.y) * ease;
+        }
+        sigma.scheduleRefresh();
+        if (elapsed < DURATION) rafId = requestAnimationFrame(tick);
+        else { rafId = 0; finishReveal = undefined; }
+      };
+      rafId = requestAnimationFrame(tick);
     };
-    rafId = requestAnimationFrame(tick);
+    const payload: GraphLayoutInput = {
+      nodes: graph.mapNodes((id, attrs) => ({ id, x: attrs.x as number, y: attrs.y as number })),
+      edges: graph.mapEdges(edge => graph.extremities(edge)), local: Boolean(rootId),
+    };
+    const layoutKey = graphLayoutCache.key(payload);
+    const cachedPositions = graphLayoutCache.get(layoutKey);
+    if (cachedPositions) startAnimation(cachedPositions);
+    else {
+      setLayoutPending(true);
+      try {
+        worker = new Worker(new URL('../graphLayout.worker.ts', import.meta.url), { type: 'module' });
+        worker.onmessage = (event: MessageEvent<{ positions?: GraphPositions; error?: boolean }>) => {
+          worker?.terminate();
+          if (disposed) return;
+          if (event.data.positions) {
+            graphLayoutCache.set(layoutKey, event.data.positions);
+            startAnimation(event.data.positions);
+          }
+          else { setLayoutPending(false); setRenderError(true); }
+        };
+        worker.onerror = () => { worker?.terminate(); if (!disposed) { setLayoutPending(false); setRenderError(true); } };
+        worker.postMessage(payload);
+      } catch { setLayoutPending(false); setRenderError(true); }
+    }
 
     sigma.on('enterNode', ({ node }) => {
+      if (pinned || dragged) return;
       hovered = node;
       neighbors = new Set(graph.neighbors(node));
       container.style.cursor = 'pointer';
-      sigma.refresh();
+      sigma.scheduleRefresh();
     });
     sigma.on('leaveNode', () => {
+      if (pinned || dragged) return;
       hovered = null;
       neighbors = new Set();
       container.style.cursor = 'default';
-      sigma.refresh();
+      sigma.scheduleRefresh();
     });
-    // 点击：先缓动把节点送到视野中心并轻微放大，再打开条目。
+    const unpin = () => {
+      pinned = hovered = null;
+      neighbors = new Set();
+      setSelection(null);
+      container.style.cursor = 'default';
+      sigma.scheduleRefresh();
+    };
+    clearSelection.current = unpin;
+    sigma.on('clickStage', () => { if (dragMoved) { dragMoved = false; return; } unpin(); });
     sigma.on('clickNode', ({ node }) => {
-      if (dragMoved) {
-        dragMoved = false;
-        return; // 这是一次拖拽的收尾，不当作点击
-      }
-      const dd = sigma.getNodeDisplayData(node);
-      const camera = sigma.getCamera();
-      if (dd) {
-        camera.animate(
-          { x: dd.x, y: dd.y, ratio: Math.max(camera.ratio * 0.65, camera.minRatio ?? 0.05) },
-          { duration: 240, easing: 'cubicInOut' },
-          () => onOpenEntry(node),
-        );
-      } else {
-        onOpenEntry(node);
-      }
+      if (dragMoved) { dragMoved = false; return; }
+      if (pinned === node) { unpin(); return; }
+      pinned = hovered = node;
+      container.parentElement?.focus({ preventScroll: true });
+      neighbors = new Set(graph.neighbors(node));
+      setSelection({ node, neighbors: [...neighbors] });
+      sigma.scheduleRefresh();
     });
+    const onEscape = (event: KeyboardEvent) => { if (event.key === 'Escape') unpin(); };
+    container.parentElement?.addEventListener('keydown', onEscape);
 
     // 双击空白处：缓动复位到整体视图。
     sigma.on('doubleClickStage', (e) => {
@@ -385,59 +354,103 @@ export function GraphCanvas({
       sigma.getCamera().animatedReset({ duration: 420 });
     });
 
-    // 拖拽：临时拉出某点查看，松手后缓动弹回原位（不改变整体布局）。
-    let downX = 0; // 按下时的视口坐标，用于判定是否真的在拖
-    let downY = 0;
-    let origX = 0; // 被拖节点的原始图坐标（松手回弹目标）
-    let origY = 0;
-    let cancelRestore: (() => void) | undefined;
+    // Dragging deforms a bounded neighborhood. On release, nodes spring back
+    // to their resting layout with continuous motion, including connected neighbors.
+    const motion = new GraphDragMotion();
+    let dragFrame = 0;
+    let previousFrame = 0;
+    let downX = 0, downY = 0;
+    let dragOffset = { x: 0, y: 0 };
+    let dragStarted = false;
+    const runDragFrame = (ts: number) => {
+      dragFrame = 0;
+      if (disposed) return;
+      const positions = motion.step(previousFrame ? (ts - previousFrame) / 1000 : 1 / 60, reducedMotion);
+      previousFrame = ts;
+      const nodes = Object.keys(positions);
+      const edges = new Set<string>();
+      for (const node of nodes) {
+        Object.assign(graph.getNodeAttributes(node), positions[node]);
+        for (const edge of graph.edges(node)) edges.add(edge);
+      }
+      if (nodes.length) sigma.scheduleRefresh({ partialGraph: { nodes, edges: [...edges] } });
+      if (motion.active) dragFrame = requestAnimationFrame(runDragFrame);
+      else previousFrame = 0;
+    };
+    const requestDragFrame = () => { if (!dragFrame) dragFrame = requestAnimationFrame(runDragFrame); };
     sigma.on('downNode', (e) => {
+      finishReveal?.();
       dragged = e.node;
-      dragMoved = false;
-      downX = e.event.x;
-      downY = e.event.y;
-      origX = graph.getNodeAttribute(e.node, 'x') as number;
-      origY = graph.getNodeAttribute(e.node, 'y') as number;
-      cancelRestore?.(); // 打断上一次未完成的回弹
-      cancelRestore = undefined;
-      if (!sigma.getCustomBBox()) sigma.setCustomBBox(sigma.getBBox());
+      dragMoved = dragStarted = false;
+      downX = e.event.x; downY = e.event.y;
+      const point = sigma.viewportToGraph(e.event);
+      dragOffset = { x: graph.getNodeAttribute(e.node, 'x') - point.x,
+        y: graph.getNodeAttribute(e.node, 'y') - point.y };
+      container.style.cursor = 'grabbing';
+      e.preventSigmaDefault();
     });
     sigma.getMouseCaptor().on('mousemovebody', (e) => {
       if (!dragged) return;
-      if (!dragMoved && Math.hypot(e.x - downX, e.y - downY) < 4) return; // 阈值内当作点击
-      dragMoved = true;
-      const pos = sigma.viewportToGraph(e);
-      graph.setNodeAttribute(dragged, 'x', pos.x); // 仅移动该点，其余保持不动
-      graph.setNodeAttribute(dragged, 'y', pos.y);
+      // Suppress stage panning even below the click/drag threshold.
       e.preventSigmaDefault();
       e.original.preventDefault();
       e.original.stopPropagation();
-    });
-    sigma.getMouseCaptor().on('mouseup', () => {
-      const node = dragged;
-      dragged = null;
-      if (node && dragMoved) {
-        // 缓动弹回原位
-        cancelRestore = animateNodes(
-          graph,
-          { [node]: { x: origX, y: origY } },
-          { duration: 450, easing: 'cubicOut' },
-          () => {
-            cancelRestore = undefined;
-          },
-        );
+      if (!dragMoved && Math.hypot(e.x - downX, e.y - downY) < 4) return;
+      dragMoved = true;
+      if (!dragStarted) {
+        const positions: GraphPositions = Object.create(null);
+        graph.forEachNode((id, attrs) => { positions[id] = { x: attrs.x as number, y: attrs.y as number }; });
+        motion.begin(dragged, positions, node => graph.neighbors(node), layoutScale);
+        dragStarted = true;
       }
-      sigma.refresh();
+      const pos = sigma.viewportToGraph(e);
+      motion.move({ x: pos.x + dragOffset.x, y: pos.y + dragOffset.y });
+      requestDragFrame();
     });
+    const releaseDrag = () => {
+      if (!dragged) return;
+      dragged = null;
+      if (dragStarted) { motion.release(); requestDragFrame(); }
+      dragStarted = false;
+      container.style.cursor = hovered ? 'pointer' : 'default';
+      sigma.scheduleRefresh();
+    };
+    sigma.getMouseCaptor().on('mouseup', releaseDrag);
+    // Release outside the canvas or on app focus loss must not leave a stuck drag.
+    window.addEventListener('mouseup', releaseDrag);
+    window.addEventListener('blur', releaseDrag);
 
     return () => {
+      disposed = true;
+      worker?.terminate();
+      clearSelection.current = () => {};
+      container.parentElement?.removeEventListener('keydown', onEscape);
       if (rafId) cancelAnimationFrame(rafId);
-      cancelRestore?.();
+      if (dragFrame) cancelAnimationFrame(dragFrame);
+      window.removeEventListener('mouseup', releaseDrag);
+      window.removeEventListener('blur', releaseDrag);
       sigma.kill();
     };
-  }, [data, rootId, depth, hiddenCollections, showOrphans, colorOf, replayNonce, onOpenEntry, theme, themeTick]);
+  }, [data, rootId, depth, hiddenCollections, showOrphans, colorOf, replayNonce, onOpenEntry, onRenderFailure, dark]);
 
-  return <div ref={containerRef} style={{ width: '100%', height: '100%', ...style }} />;
+  const selectedNode = data.nodes.find(node => node.id === selection?.node);
+  const relatedIds = new Set(selection?.neighbors);
+  const related = selection ? data.nodes.filter(node => relatedIds.has(node.id)) : [];
+  return <div className="graph-canvas" tabIndex={-1} style={{ width: '100%', height: '100%', position: 'relative', ...style }}>
+    <div ref={containerRef} style={{ width: '100%', height: '100%' }} />
+    {layoutPending && <div className="graph-layout-status" role="status">{t('graph.layoutPending')}</div>}
+    {rootId && !selection && !layoutPending && !renderError && <div className="graph-interaction-hint">{t('graph.pinHint')}</div>}
+    {selectedNode && <aside className="graph-selection" aria-label={t('graph.relatedArticles')}>
+      <header><span>{t('graph.pinned')}</span><button type="button" aria-label={t('graph.unpin')} title={t('graph.unpin')} onClick={() => clearSelection.current()}><X size={15}/></button></header>
+      <div className="graph-selection-current"><strong>{selectedNode.title}</strong><small>{selectedNode.collection}</small>
+        <button type="button" className="graph-read" onClick={() => onOpenEntry(selectedNode.id)}>{t('graph.openArticle')}<ArrowUpRight size={14}/></button></div>
+      <h3>{t('graph.relatedCount', { count: related.length })}</h3>
+      <div className="graph-related-list">{related.map(node => <button key={node.id} type="button" onClick={() => onOpenEntry(node.id)} title={node.title}>
+        <span><strong>{node.title}</strong><small>{node.collection}</small></span><ArrowUpRight size={13}/>
+      </button>)}{!related.length && <p>{t('graph.noRelated')}</p>}</div>
+    </aside>}
+    {renderError && <p role="alert" style={{ position: 'absolute', inset: 24, color: 'var(--text-secondary)' }}>{t('graph.renderFailed')}</p>}
+  </div>;
 }
 
 /* ───────── 全局图谱页 ───────── */
@@ -446,32 +459,42 @@ export function GraphView() {
   const { t } = useTranslation();
   const graph = useStore((s) => s.graph);
   const loadGraph = useStore((s) => s.loadGraph);
+  const loading = useStore((s) => s.graphLoading);
+  const error = useStore((s) => s.graphError);
   const openEntry = useStore((s) => s.openEntry);
-  // 图例在渲染时读 data-theme；订阅 theme 以便切换主题时重绘。
-  useStore((s) => s.theme);
+  const dark = useDarkTheme();
 
+  const [listFallback, setListFallback] = React.useState(false);
+  const [page, setPage] = React.useState(0);
   const [hidden, setHidden] = React.useState<Set<string>>(new Set());
-  const [showOrphans, setShowOrphans] = React.useState(true);
-  const [replayNonce, setReplayNonce] = React.useState(0); // 右上角“展开动画”按钮：每次点击 +1 触发炫酷重放
   const [legendOpen, setLegendOpen] = React.useState(true); // 左下角图例收起/展开
+  const handleRenderFailure = React.useCallback(() => setListFallback(true), []);
 
-  const dark = isDarkTheme();
   const collections = React.useMemo(() => {
     const set = new Map<string, number>();
     for (const n of graph?.nodes ?? []) set.set(n.collection, (set.get(n.collection) ?? 0) + 1);
     return [...set.entries()].sort((a, b) => b[1] - a[1]);
   }, [graph]);
 
-  // 按集合（数量降序）分配颜色（深浅两套同色相调色板）；节点与图例同色。
+  // 节点与图例共用适配亮暗主题的淡红色。
   const colorOf = React.useMemo(
     () => makeCollectionPalette(collections.map(([name]) => name), dark),
     [collections, dark],
   );
 
   const handleOpen = React.useCallback(
-    (id: string) => void openEntry(id),
-    [openEntry],
+    (id: string) => {
+      const node = graph?.nodes.find(n => n.id === id);
+      if (node) void openEntry(node.entryId ?? node.id, node.collection, node.wikiPath);
+    },
+    [graph, openEntry],
   );
+
+  const visibleNodes = React.useMemo(() => (graph?.nodes ?? []).filter(node =>
+    !hidden.has(node.collection)), [graph, hidden]);
+  const pages = Math.max(1, Math.ceil(visibleNodes.length / 50));
+  const currentPage = Math.min(page, pages - 1);
+  React.useEffect(() => setPage(0), [hidden]);
 
   const toggle = (name: string) =>
     setHidden((prev) => {
@@ -482,45 +505,49 @@ export function GraphView() {
     });
 
   return (
-    <div style={{ height: '100%', display: 'flex', flexDirection: 'column', background: 'var(--surface-window)' }}>
+    <div className="pith-graph" style={{ height: '100%', display: 'flex', flexDirection: 'column', background: 'var(--surface-window)' }}>
       <div
         className="pith-toolbar titlebar-drag"
-        style={{ flex: 'none', height: 'var(--titlebar-h)', display: 'flex', alignItems: 'center', gap: 12, padding: '0 18px' }}
+        style={{ flex: 'none', minHeight: 'var(--titlebar-h)', display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 12, padding: '8px 18px' }}
       >
-        <Waypoints size={17} style={{ color: 'var(--status-watch)' }} />
+        <Waypoints size={17} style={{ color: 'var(--accent)' }} />
         <span style={{ fontSize: 'var(--text-callout)', fontWeight: 600, color: 'var(--text-primary)' }}>{t('graph.title')}</span>
         {graph && (
           <span style={{ fontSize: 'var(--text-caption)', color: 'var(--text-tertiary)' }}>
             {t('graph.stats', { nodes: graph.nodes.length, edges: graph.edges.length })}
           </span>
         )}
-        <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 14 }}>
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, fontSize: 'var(--text-caption)', color: 'var(--text-tertiary)' }}>
-            {t('graph.showOrphans')}
-            <Switch checked={showOrphans} onChange={setShowOrphans} />
-          </span>
-          <Button
-            size="sm"
-            variant="ghost"
-            iconLeft={<Sparkles size={14} />}
-            onClick={() => setReplayNonce((n) => n + 1)}
-            disabled={!graph || graph.edges.length === 0}
-          >
-            {t('graph.replay')}
-          </Button>
-          <Button size="sm" variant="ghost" iconLeft={<RefreshCw size={14} />} onClick={() => void loadGraph(true)}>
-            {t('graph.refresh')}
-          </Button>
-        </div>
       </div>
 
-      <div style={{ flex: 1, position: 'relative', minHeight: 0 }}>
-        {!graph || graph.edges.length === 0 ? (
+      {(error || loading || listFallback) && <div role={error ? 'alert' : 'status'} style={{ flex: 'none', padding: '8px 18px', display: 'flex', alignItems: 'center', gap: 12, color: 'var(--text-secondary)', fontSize: 'var(--text-subhead)' }}>
+        <span>{error || t(loading ? 'graph.loading' : 'graph.listFallback')}</span>
+        {error && <Button size="sm" disabled={loading} onClick={() => void loadGraph(true)}>{t('graph.retry')}</Button>}
+      </div>}
+      <div style={{ flex: 1, position: 'relative', minHeight: 0, display: 'flex', flexDirection: 'column' }}>
+        {!graph || graph.nodes.length === 0 ? (
           <div style={{ height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--text-tertiary)', fontSize: 'var(--text-subhead)', padding: 40, textAlign: 'center' }}>
-            {graph ? t('graph.empty') : '…'}
+            {graph ? t('graph.empty') : error ? t('graph.retryHint') : t('graph.loading')}
+          </div>
+        ) : listFallback ? (
+          <div className="graph-list" style={{ flex: 1, minHeight: 0, overflow: 'auto', padding: '12px 18px', order: 1 }}>
+            <table style={{ width: '100%', tableLayout: 'fixed', borderCollapse: 'collapse', fontSize: 'var(--text-subhead)' }}>
+              <caption style={{ textAlign: 'left', color: 'var(--text-secondary)', padding: '8px 0' }}>{t('graph.listCount', { count: visibleNodes.length })}</caption>
+              <thead><tr>{[t('graph.document'), t('nav.collections'), t('graph.links')].map((label, i) => <th key={i} scope="col" style={{ textAlign: 'left', padding: 8, width: i === 0 ? '60%' : i === 1 ? '25%' : '15%' }}>{label}</th>)}</tr></thead>
+              <tbody>{visibleNodes.slice(currentPage * 50, (currentPage + 1) * 50).map(node => <tr key={node.id} style={{ borderTop: '1px solid var(--separator)' }}>
+                <td style={{ padding: 8, overflowWrap: 'anywhere' }}><button className="graph-open-entry" type="button" onClick={() => handleOpen(node.id)} style={{ border: 0, background: 'transparent', padding: 0, cursor: 'pointer', color: 'var(--accent)', textAlign: 'left', font: 'inherit', overflowWrap: 'anywhere' }}>{node.title}</button>
+                  <div style={{ fontSize: 'var(--text-caption)', color: 'var(--text-tertiary)' }}>{node.wikiPath ?? node.entryId ?? node.id}</div></td>
+                <td style={{ padding: 8, overflowWrap: 'anywhere' }}>{node.collection}</td><td style={{ padding: 8 }}>{node.degree}</td>
+              </tr>)}</tbody>
+            </table>
+            {visibleNodes.length === 0 && <p role="status">{t('graph.filteredEmpty')}</p>}
+            {pages > 1 && <nav aria-label={t('graph.pages')} style={{ display: 'flex', gap: 12, alignItems: 'center', paddingTop: 12 }}>
+              <Button size="sm" disabled={currentPage === 0} onClick={() => setPage(currentPage - 1)}>{t('graph.previous')}</Button>
+              <span role="status">{currentPage + 1} / {pages}</span>
+              <Button size="sm" disabled={currentPage === pages - 1} onClick={() => setPage(currentPage + 1)}>{t('graph.next')}</Button>
+            </nav>}
           </div>
         ) : (
-          <GraphCanvas data={graph} hiddenCollections={hidden} showOrphans={showOrphans} colorOf={colorOf} replayNonce={replayNonce} onOpenEntry={handleOpen} />
+          <GraphCanvas data={graph} hiddenCollections={hidden} colorOf={colorOf} onOpenEntry={handleOpen} onRenderFailure={handleRenderFailure} />
         )}
 
         {/* 图例：集合色点，点击切显隐；左下角可收起/展开 */}
@@ -528,11 +555,12 @@ export function GraphView() {
           (legendOpen ? (
             <div
               style={{
-                position: 'absolute',
-                left: 14,
-                bottom: 14,
-                maxWidth: 260,
-                maxHeight: '45%',
+                position: listFallback ? 'relative' : 'absolute',
+                left: listFallback ? undefined : 14,
+                bottom: listFallback ? undefined : 14,
+                maxWidth: listFallback ? undefined : 260,
+                maxHeight: listFallback ? 140 : '45%',
+                flexShrink: 0,
                 display: 'flex',
                 flexDirection: 'column',
                 padding: 8,
@@ -549,19 +577,23 @@ export function GraphView() {
                   type="button"
                   onClick={() => setLegendOpen(false)}
                   title={t('graph.collapse')}
+                  aria-label={t('graph.collapse')}
+                  aria-expanded={true}
                   style={{ display: 'inline-flex', border: 'none', background: 'transparent', cursor: 'pointer', color: 'var(--text-tertiary)', padding: 2, borderRadius: 'var(--radius-xs)' }}
                 >
                   <ChevronDown size={14} />
                 </button>
               </div>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 2, overflowY: 'auto', minHeight: 0 }}>
+              <div style={{ display: 'flex', flexDirection: listFallback ? 'row' : 'column', flexWrap: listFallback ? 'wrap' : undefined, gap: 2, overflowY: 'auto', minHeight: 0 }}>
                 {collections.map(([name, count]) => {
                   const off = hidden.has(name);
                   return (
                     <button
                       key={name}
+                      className="graph-legend-item"
                       type="button"
                       onClick={() => toggle(name)}
+                      aria-pressed={!off}
                       style={{
                         display: 'flex',
                         alignItems: 'center',
@@ -575,7 +607,7 @@ export function GraphView() {
                         textAlign: 'left',
                       }}
                     >
-                      <span style={{ width: 9, height: 9, borderRadius: '50%', flex: 'none', background: off ? 'transparent' : colorOf(name), border: off ? `1.5px solid ${colorOf(name)}` : 'none', boxSizing: 'border-box' }} />
+                      <span className="graph-legend-dot" style={{ width: 9, height: 9, borderRadius: '50%', flex: 'none', background: off ? 'transparent' : colorOf(name), border: off ? `1.5px solid ${colorOf(name)}` : 'none', boxSizing: 'border-box' }} />
                       <span style={{ flex: 1, minWidth: 0, fontSize: 'var(--text-caption)', color: 'var(--text-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', textDecoration: off ? 'line-through' : 'none' }}>
                         {name}
                       </span>
@@ -590,10 +622,12 @@ export function GraphView() {
               type="button"
               onClick={() => setLegendOpen(true)}
               title={t('nav.collections')}
+              aria-expanded={false}
               style={{
-                position: 'absolute',
-                left: 14,
-                bottom: 14,
+                position: listFallback ? 'relative' : 'absolute',
+                alignSelf: 'flex-start',
+                left: listFallback ? undefined : 14,
+                bottom: listFallback ? undefined : 14,
                 display: 'inline-flex',
                 alignItems: 'center',
                 gap: 6,

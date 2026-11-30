@@ -66,8 +66,8 @@ function taskView(ctx: ToolContext, task: ScheduledTask) {
     enabled: task.enabled,
     catchUp: task.catchUp,
     requireApproval: task.requireApproval,
-    review: task.review,
     nextFire: next ? next.toISOString() : null,
+    timeZonePreview: ctx.scheduleService?.timeZonePreview(task),
     lastRun: last ? { firedAt: last.firedAt, status: last.status, error: last.error } : null,
     runCount: task.runs.length,
   };
@@ -116,13 +116,7 @@ const addParams = z.object({
     .describe(
       'false (default) = auto-approve tool calls (writes/commands) so the task runs unattended. true = require human approval at fire time (only completes if someone approves, else times out).',
     ),
-  review: z
-    .boolean()
-    .default(false)
-    .describe(
-      'false (default) = normal single-pass output. true = run in review mode: the output is checked by a reviewer and bounced back for a rewrite if it falls short (slower, more tokens). Good for writing tasks like daily reports.',
-    ),
-});
+}).strict();
 
 const scheduleAddTool: ToolDef<typeof addParams> = {
   name: 'schedule_add',
@@ -131,6 +125,8 @@ const scheduleAddTool: ToolDef<typeof addParams> = {
     'The input runs in a fresh chat session each time it fires; to save output to the wiki, include that instruction in the input (the task can call wiki_ingest itself).',
   parameters: addParams,
   handler: async (a, ctx) => {
+    ctx.signal?.throwIfAborted();
+    if (ctx.config.readOnly) return { ok: false, error: 'Writes are disabled (read-only mode).' };
     const svc = requireService(ctx);
     if (!svc) return NO_HOST;
     const built = buildSpec(a.kind, a.at, a.cron, a.tz);
@@ -142,7 +138,6 @@ const scheduleAddTool: ToolDef<typeof addParams> = {
       enabled: a.enabled,
       catchUp: a.catch_up,
       requireApproval: a.require_approval,
-      review: a.review,
     });
     return { ok: true, task: taskView(ctx, task) };
   },
@@ -175,25 +170,23 @@ const updateParams = z.object({
     .describe('Change schedule kind (requires the matching at/cron field).'),
   at: z.string().optional().describe('New ISO datetime (when kind="once").'),
   cron: z.string().optional().describe('New 5-field cron expression (when kind="cron").'),
-  tz: z.string().optional().describe('New timezone for cron.'),
+  tz: z.string().optional().describe('New IANA timezone for cron; explicitly setting this adopts that zone for future runs, including legacy tasks.'),
   enabled: z.boolean().optional().describe('Enable (true) or pause (false) the task.'),
   catch_up: z.boolean().optional().describe('Change the missed-fire catch-up behavior.'),
   require_approval: z
     .boolean()
     .optional()
     .describe('Change whether tool calls need human approval at fire time.'),
-  review: z
-    .boolean()
-    .optional()
-    .describe('Change whether the task runs in review mode (output reviewed + revised before finalizing).'),
-});
+}).strict();
 
 const scheduleUpdateTool: ToolDef<typeof updateParams> = {
   name: 'schedule_update',
   description:
-    'Update a scheduled task. Changing the schedule (kind/at/cron) resets its fire baseline. Omit fields to leave them unchanged.',
+    'Update a scheduled task. Changed timing applies after saving; unchanged rules do not replay past runs. An explicit tz adopts that zone for legacy cron tasks. Omit fields to leave them unchanged.',
   parameters: updateParams,
   handler: async (a, ctx) => {
+    ctx.signal?.throwIfAborted();
+    if (ctx.config.readOnly) return { ok: false, error: 'Writes are disabled (read-only mode).' };
     const svc = requireService(ctx);
     if (!svc) return NO_HOST;
     const existing = svc.get(a.id);
@@ -204,10 +197,18 @@ const scheduleUpdateTool: ToolDef<typeof updateParams> = {
     if (a.enabled !== undefined) patch.enabled = a.enabled;
     if (a.catch_up !== undefined) patch.catchUp = a.catch_up;
     if (a.require_approval !== undefined) patch.requireApproval = a.require_approval;
-    if (a.review !== undefined) patch.review = a.review;
-    if (a.kind !== undefined) {
-      const built = buildSpec(a.kind, a.at, a.cron, a.tz);
+    if (a.kind !== undefined || a.at !== undefined || a.cron !== undefined || a.tz !== undefined) {
+      const kind = a.kind ?? existing.schedule.kind;
+      if (kind === 'once' && (a.cron !== undefined || a.tz !== undefined)) {
+        return { ok: false, error: 'cron/tz require a cron schedule.' };
+      }
+      if (kind === 'cron' && a.at !== undefined) return { ok: false, error: 'at requires a once schedule.' };
+      const built = buildSpec(kind,
+        a.at ?? (existing.schedule.kind === 'once' ? existing.schedule.at : undefined),
+        a.cron ?? (existing.schedule.kind === 'cron' ? existing.schedule.expr : undefined),
+        a.tz ?? (existing.schedule.kind === 'cron' ? existing.schedule.tz : undefined));
       if ('error' in built) return { ok: false, error: built.error };
+      if (built.spec.kind === 'cron' && a.tz !== undefined) built.spec.timeZoneMode = 'iana';
       patch.schedule = built.spec;
     }
     try {
@@ -226,6 +227,8 @@ const scheduleDeleteTool: ToolDef<typeof idParams> = {
   description: 'Delete a scheduled task permanently.',
   parameters: idParams,
   handler: async (a, ctx) => {
+    ctx.signal?.throwIfAborted();
+    if (ctx.config.readOnly) return { ok: false, error: 'Writes are disabled (read-only mode).' };
     const svc = requireService(ctx);
     if (!svc) return NO_HOST;
     const existed = svc.delete(a.id);

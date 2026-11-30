@@ -1,6 +1,6 @@
 import type { Config } from '../config.js';
 import { ensureSecurityRulesFile, loadSecurityRules } from './rules.js';
-import { Sanitizer } from './sanitizer.js';
+import { Sanitizer, SecurityBlockError } from './sanitizer.js';
 import { createStreamRestorer } from './streamRestore.js';
 import type { SecurityNoticeKind } from './wrap.js';
 
@@ -34,7 +34,8 @@ export function createSecurityHooks(
   onNotice?: (message: string, kind: SecurityNoticeKind) => void,
 ): SecurityHooks | undefined {
   if (!config.securityEnabled) return undefined;
-  const created = ensureSecurityRulesFile(config.securityRulesFiles);
+  // Read-only browsing still masks with built-in/file rules, without seeding a template.
+  const created = config.readOnly ? null : ensureSecurityRulesFile(config.securityRulesFiles);
   if (created) onNotice?.(`security: initialized default rules at ${created}`, 'info');
   const rules = loadSecurityRules(config.securityRulesFiles, (msg) => onNotice?.(msg, 'warning'));
   const sanitizer = new Sanitizer(rules);
@@ -42,6 +43,7 @@ export function createSecurityHooks(
   return {
     maskText: (text) => {
       const r = sanitizer.sanitize(text);
+      if (r.blocked.length) throw new SecurityBlockError(r.blocked);
       if (r.newLabels.length > 0) {
         onNotice?.(`已脱敏 ${r.newLabels.length} 处: ${r.newLabels.join(', ')}`, 'masked');
       }

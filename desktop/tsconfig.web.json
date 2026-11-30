@@ -12,5 +12,5 @@
     "jsx": "react-jsx",
     "useDefineForClassFields": true
   },
-  "include": ["src/renderer/**/*", "src/shared/**/*", "src/preload/api.d.ts"]
+  "include": ["src/renderer/**/*", "src/shared/**/*", "src/preload/api.d.ts", "tests/**/*.test.tsx"]
 }

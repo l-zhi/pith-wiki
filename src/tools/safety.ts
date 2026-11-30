@@ -9,6 +9,12 @@ export class SafetyError extends Error {
 }
 
 export interface SafetyOptions {
+  /** Additional dynamic authorization after path confinement and alias resolution. */
+  assertReadPath?: (file: string) => void;
+  /** Verified recovery copies map retained original references without touching old paths. */
+  mapReadPath?: (input: string) => string;
+  sourceIdentity?: (input: string) => string;
+
   workspaceRoot: string;
   wikiRoot: string;
   maxPayloadBytes: number;
@@ -41,7 +47,7 @@ function realPathOrLiteral(p: string): string {
   }
 }
 
-function realPathClimbing(p: string): string {
+export function realPathClimbing(p: string): string {
   // Walk upward until we find a directory that exists, then re-attach the
   // missing tail (so write targets in fresh subdirs still get sandboxed).
   let current = p;
@@ -70,7 +76,7 @@ export function resolveSafePath(
   // 其余情况（读，或未收敛的写）：相对 workspaceRoot 解析，沙箱根 = workspace ∪ wiki。
   const confineWrite = kind === 'write' && !!opts.writeRoot;
   const base = confineWrite ? (opts.writeRoot as string) : opts.workspaceRoot;
-  const resolved = path.resolve(base, inputPath);
+  const resolved = path.resolve(base, kind === 'read' && opts.mapReadPath ? opts.mapReadPath(inputPath) : inputPath);
   const realCheck = realPathClimbing(resolved);
 
   // realPathClimbing 解析 writeRoot（output 目录可能尚不存在）：爬到已存在的
@@ -90,6 +96,7 @@ export function resolveSafePath(
       `Path escapes sandbox: ${realCheck} is outside ${allowedRoots.join(', ')}`,
     );
   }
+  if (kind === 'read') opts.assertReadPath?.(realCheck);
   return realCheck;
 }
 

@@ -7,7 +7,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { QueueStore } from '../src/wiki/queue/store.js';
 import { deriveJobId } from '../src/wiki/queue/state.js';
 import {
@@ -305,7 +305,7 @@ describe('enqueueFromWatch', () => {
     expect(store.load().jobs[id].status).toBe('completed');
   });
 
-  it('change 命中 completed → reset 为 pending + force=true + attempts=0', () => {
+  it('change 保留 completed 的已有产物，只登记原文变化', () => {
     const f = path.join(watchRoot, 'a.md');
     fs.writeFileSync(f, 'x');
     enqueueFromWatch(store, f, 'tech', 'add');
@@ -317,15 +317,16 @@ describe('enqueueFromWatch', () => {
     });
 
     const r = enqueueFromWatch(store, f, 'tech', 'change');
-    expect(r).toBe('reset');
+    expect(r).toBe('skipped');
     const j = store.load().jobs[id];
-    expect(j.status).toBe('pending');
-    expect(j.force).toBe(true);
-    expect(j.attempts).toBe(0);
-    expect(j.finalEntryId).toBeUndefined();
+    expect(j.status).toBe('completed');
+    expect(j.force).toBe(false);
+    expect(j.attempts).toBe(1);
+    expect(j.finalEntryId).toBe('a');
+    expect(j.sourceChangedAt).toBeTruthy();
   });
 
-  it('change 命中 dead → 复活为 pending（手动 retry 之外的额外恢复路径）', () => {
+  it('change 不自动复活失败任务，保留错误供用户核对', () => {
     const f = path.join(watchRoot, 'a.md');
     fs.writeFileSync(f, 'x');
     enqueueFromWatch(store, f, 'tech', 'add');
@@ -336,9 +337,11 @@ describe('enqueueFromWatch', () => {
       s.jobs[id].lastError = 'gave up';
     });
     const r = enqueueFromWatch(store, f, 'tech', 'change');
-    expect(r).toBe('reset');
-    expect(store.load().jobs[id].status).toBe('pending');
-    expect(store.load().jobs[id].attempts).toBe(0);
+    expect(r).toBe('skipped');
+    expect(store.load().jobs[id].status).toBe('dead');
+    expect(store.load().jobs[id].attempts).toBe(3);
+    expect(store.load().jobs[id].lastError).toBe('gave up');
+    expect(store.load().jobs[id].sourceChangedAt).toBeTruthy();
   });
 
   it('add 命中 dead → 不动（避免无限自愈）', () => {
@@ -451,6 +454,23 @@ describe('initialScanEnqueue', () => {
 // ---- runWatcher 集成 ----
 
 describe('runWatcher (integration)', () => {
+  it('applies the selected types, shallow scope and advanced ignore globs to live events', async () => {
+    fs.mkdirSync(path.join(watchRoot, 'sub'));
+    const ac = new AbortController(); let ready!: () => void;
+    const started = new Promise<void>(resolve => { ready = resolve; });
+    const run = runWatcher({ store, safety, signal: ac.signal, onReady: ready, cooldownMs: 0,
+      extensions: ['.md', '.txt'], targets: [{ path: watchRoot, collection: '工作', recursive: false,
+        processing: 'source', extensions: ['.md'], ignore: ['**/skip-{a,b}.md', '**/draft[0-9].md'] }] });
+    try {
+      await started;
+      for (const file of ['keep.MD', 'keep.txt', 'skip-a.md', 'skip-b.md', 'draft1.md', 'sub/deep.md'])
+        fs.writeFileSync(path.join(watchRoot, file), 'unchanged original');
+      await vi.waitFor(() => expect(Object.values(store.load().jobs)).toMatchObject([{ file: path.join(watchRoot, 'keep.MD'), processing: 'source' }]), { timeout: 4000 });
+      // Let filtered add events pass awaitWriteFinish before asserting the final inventory.
+      await new Promise(resolve => setTimeout(resolve, 700));
+      expect(Object.values(store.load().jobs).map(job => job.file)).toEqual([path.join(watchRoot, 'keep.MD')]);
+    } finally { ac.abort(); await run; }
+  }, 8000);
   it('add 事件触发 enqueue', async () => {
     const ac = new AbortController();
     const watcherPromise = runWatcher({

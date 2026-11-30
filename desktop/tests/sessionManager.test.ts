@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -73,26 +73,186 @@ const evKinds = (sessionId?: string) =>
     .map((e) => e.kind);
 
 describe('SessionManager', () => {
-  it('scheduled output context reaches the agent and survives resume and review-mode changes', async () => {
+  it('requires a current explicit API selection for legacy sessions, preserves historical models, and records the actual route per new message', async () => {
+    let runtime = { kind: 'api' as const, id: 'a'.repeat(64), provider: 'api-a', model: 'model-a' };
+    const make: AgentFactory = (...args) => ({ ...factory(...args), model: runtime.model, provider: runtime.provider, runtime });
+    const manager = new SessionManager(store, make, e => events.push(e), '', () => runtime);
+    store.create({ id: 'old-cli', title: 'Old', createdAt: '2026-01-01', model: 'old-cli-model', provider: 'retired-cli' });
+    const oldMessages = [{ role: 'user', content: 'before' }, { role: 'assistant', content: 'old response' }];
+    store.appendMessages('old-cli', oldMessages);
+    const file = path.join(dir, 'old-cli.jsonl'), before = fs.readFileSync(file);
+    const initial = manager.resume('old-cli');
+    expect(initial.meta.runtimeSelection?.available).toEqual(runtime);
+    await expect(manager.send('old-cli', 'blocked')).rejects.toThrow('明确选择');
+    expect(() => manager.selectRuntime('old-cli', runtime.id, 'stale')).toThrow('会话已变化');
+    expect(() => manager.selectRuntime('old-cli', 'b'.repeat(64), initial.meta.runtimeSelection!.revision)).toThrow('配置已变化');
+    expect(fs.readFileSync(file)).toEqual(before); expect(agents.size).toBe(0);
+    expect(manager.selectRuntime('old-cli', runtime.id, initial.meta.runtimeSelection!.revision).meta.runtimeSelection).toBeUndefined();
+    expect(await manager.send('old-cli', 'new question')).toEqual({ error: undefined });
+    expect(store.load('old-cli')?.meta).toMatchObject({ model: 'old-cli-model', provider: 'retired-cli', runtime });
+    expect(store.load('old-cli')?.messages.slice(0, 2)).toEqual(oldMessages);
+    expect(store.load('old-cli')?.messages.slice(2)).toEqual([
+      { role: 'user', content: 'new question', runtime }, { role: 'assistant', content: 'echo:new question', runtime },
+    ]);
+    const restarted = new SessionManager(store, make, e => events.push(e), '', () => runtime);
+    expect(restarted.resume('old-cli').meta.runtimeSelection).toBeUndefined();
+    runtime = { kind: 'api', id: 'b'.repeat(64), provider: 'api-b', model: 'model-b' };
+    await expect(restarted.send('old-cli', 'not consented')).rejects.toThrow('明确选择');
+    const changed = restarted.resume('old-cli').meta.runtimeSelection!;
+    restarted.selectRuntime('old-cli', runtime.id, changed.revision);
+    await restarted.send('old-cli', 'second model');
+    expect((store.load('old-cli')!.messages[3] as { runtime: unknown }).runtime).toMatchObject({ model: 'model-a' });
+    expect((store.load('old-cli')!.messages.at(-1) as { runtime: unknown }).runtime).toMatchObject({ model: 'model-b' });
+    const beforeRead = fs.readFileSync(file);
+    const display = new SessionManager(store, make, () => {}, '', () => runtime).resume('old-cli').display;
+    expect(display.filter(item => item.role === 'assistant')).toEqual([
+      { role: 'assistant', text: 'old response' },
+      { role: 'assistant', text: 'echo:new question', runtime: { kind: 'api', id: 'a'.repeat(64), provider: 'api-a', model: 'model-a' } },
+      { role: 'assistant', text: 'echo:second model', runtime },
+    ]);
+    expect(events.filter(event => event.kind === 'session.assistantText')).toMatchObject([
+      { runtime: { provider: 'api-a', model: 'model-a' } },
+      { runtime: { provider: 'api-b', model: 'model-b' } },
+    ]);
+    expect(fs.readFileSync(file)).toEqual(beforeRead);
+  });
+
+  it('shows the same route in live replies, unsaved history and persisted history without relabeling old messages', async () => {
+    const runtime = { kind: 'api' as const, id: 'd'.repeat(64), provider: 'configured', model: 'requested-model' };
+    const manager = new SessionManager(store, (...args) => ({ ...factory(...args), runtime }), e => events.push(e), '', () => runtime);
+    const meta = manager.create(); const agent = agents.get(meta.id)!;
+    let finish!: () => void;
+    agent.script = async (_text, options) => {
+      agent.history.push({ role: 'assistant', content: 'intermediate reply' });
+      options.events?.onAssistantText?.({ text: 'intermediate reply', final: false });
+      await new Promise<void>(resolve => { finish = resolve; });
+      return 'final reply';
+    };
+    const turn = manager.send(meta.id, 'hello');
+    await vi.waitFor(() => expect(finish).toBeTypeOf('function'));
+    const beforeRead = fs.readFileSync(path.join(dir, `${meta.id}.jsonl`));
+    expect(manager.resume(meta.id).display.at(-1)).toEqual({ role: 'assistant', text: 'intermediate reply', runtime });
+    expect(fs.readFileSync(path.join(dir, `${meta.id}.jsonl`))).toEqual(beforeRead);
+    finish(); await turn;
+    expect(events.filter(event => event.kind === 'session.assistantText')).toMatchObject([
+      { text: 'intermediate reply', final: false, runtime }, { text: 'final reply', final: true, runtime },
+    ]);
+    expect(manager.resume(meta.id).display.filter(item => item.role === 'assistant')).toEqual([
+      { role: 'assistant', text: 'intermediate reply', runtime }, { role: 'assistant', text: 'final reply', runtime },
+    ]);
+  });
+
+  it('projects only valid recorded model fields and does not infer missing assistant metadata', () => {
+    const runtime = { kind: 'api', id: 'e'.repeat(64), provider: 'service', model: 'model' };
+    const input = [
+      { role: 'user', content: 'question', runtime },
+      { role: 'assistant', content: 'legacy' },
+      { role: 'assistant', content: 'recorded', runtime: { ...runtime, apiKey: 'must-not-leak', baseURL: 'private-endpoint' } },
+      { role: 'assistant', content: 'malformed', runtime: { ...runtime, id: 'invalid' } },
+    ];
+    const before = structuredClone(input);
+    expect(deriveDisplay(input).filter(item => item.role === 'assistant')).toEqual([
+      { role: 'assistant', text: 'legacy' }, { role: 'assistant', text: 'recorded', runtime },
+      { role: 'assistant', text: 'malformed' },
+    ]);
+    expect(input).toEqual(before);
+  });
+
+  it('does not change history when API selection is unavailable, initialization fails or the file changes during restore', () => {
+    const runtime = { kind: 'api' as const, id: 'c'.repeat(64), provider: 'api', model: 'model' };
+    store.create({ id: 'legacy', title: 'Old', createdAt: '2026-01-01', model: 'old' });
+    const file = path.join(dir, 'legacy.jsonl'), original = fs.readFileSync(file);
+    const revision = store.load('legacy')!.revision;
+    const unavailable = new SessionManager(store, factory, () => {}, '', () => undefined);
+    expect(() => unavailable.selectRuntime('legacy', runtime.id, revision)).toThrow('配置已变化');
+    const broken = new SessionManager(store, () => { throw new Error('initialization failed'); }, () => {}, '', () => runtime);
+    expect(() => broken.selectRuntime('legacy', runtime.id, revision)).toThrow('initialization failed');
+    expect(fs.readFileSync(file)).toEqual(original);
+    const manager = new SessionManager(store, (...args) => {
+      const made = factory(...args);
+      made.agent.restoreHistory = () => { store.appendMessages('legacy', [{ role: 'user', content: 'concurrent change' }]); };
+      return { ...made, runtime };
+    }, () => {}, '', () => runtime);
+    expect(() => manager.selectRuntime('legacy', runtime.id, revision)).toThrow();
+    expect(store.load('legacy')?.meta.runtime).toBeUndefined();
+    expect(store.load('legacy')?.messages).toEqual([{ role: 'user', content: 'concurrent change' }]);
+    fs.writeFileSync(file, '{"type":"meta","v":99,"id":"legacy","title":"Old","createdAt":"2026","model":"old"}\n');
+    expect(() => manager.selectRuntime('legacy', runtime.id, store.load('legacy')!.revision)).toThrow('只读');
+  });
+
+  it('MCP approvals reject standing grants and release the slot on caller cancellation', async () => {
+    const meta = mgr.create(); const agent = agents.get(meta.id)!;
+    const controller = new AbortController(); const answers: string[] = [];
+    agent.script = async () => {
+      answers.push(await agent.approvals!.request('mcp', 'service / tool', '{"a":1}', controller.signal));
+      answers.push(await agent.approvals!.request('mcp', 'service / tool', '{"a":2}'));
+      return 'done';
+    };
+    const turn = mgr.send(meta.id, 'use MCP');
+    await vi.waitFor(() => expect(events.filter(event => event.kind === 'session.approvalRequest')).toHaveLength(1));
+    const first = events.find(event => event.kind === 'session.approvalRequest')! as Extract<EngineEvent, { kind: 'session.approvalRequest' }>;
+    expect(first.approvalKind).toBe('mcp');
+    expect(await agent.approvals!.request('mcp', 'overlap', '{}')).toBe('no');
+    controller.abort();
+    await vi.waitFor(() => expect(events.filter(event => event.kind === 'session.approvalRequest')).toHaveLength(2));
+    expect(() => mgr.answerApproval(first.approvalId, 'yes')).toThrow('no pending approval');
+    const second = events.filter(event => event.kind === 'session.approvalRequest')[1] as typeof first;
+    mgr.answerApproval(second.approvalId, 'always'); await turn;
+    expect(answers).toEqual(['no', 'no']);
+    expect(events.filter(event => event.kind === 'session.approvalSettled').map(event => (event as any).answer)).toEqual(['no', 'no']);
+  });
+
+  it('unattended command consent does not authorize MCP tools', async () => {
+    const meta = mgr.create(undefined, { autoApprove: true, origin: 'scheduled' });
+    const agent = agents.get(meta.id)!; const answers: string[] = [];
+    agent.script = async () => {
+      answers.push(await agent.approvals!.request('mcp', 'remote', '{}'));
+      answers.push(await agent.approvals!.request('exec', 'existing-command', 'args'));
+      return 'done';
+    };
+    await mgr.send(meta.id, 'scheduled'); expect(answers).toEqual(['no', 'always']);
+    expect(events.filter(event => event.kind === 'session.approvalRequest')).toEqual([]);
+  });
+
+  it('scheduled output context survives resume while legacy review flags never reach the runtime', async () => {
     const seen: unknown[] = [];
     const scheduledOutput = { taskId: 'daily', subpath: '日报' };
-    const make: AgentFactory = (id, approvals, origin, review, output) => {
-      seen.push({ origin, review, output });
-      return factory(id, approvals, origin, review, output);
+    const make: AgentFactory = (id, approvals, origin, output) => {
+      seen.push({ origin, output });
+      return factory(id, approvals, origin, output);
     };
     const first = new SessionManager(store, make, () => {});
-    const result = await first.runScheduled('生成日报', '日报', { scheduledOutput });
+    const result = await first.runScheduled('生成日报', '日报', { scheduledOutput, review: true });
     expect(store.load(result.sessionId)?.meta.scheduledOutput).toEqual(scheduledOutput);
+    expect(store.load(result.sessionId)?.meta.reviewMode).toBeUndefined();
     const next = new SessionManager(store, make, () => {});
     next.resume(result.sessionId);
-    next.setReviewMode(result.sessionId, true);
+    await next.send(result.sessionId, '继续');
     expect(seen).toEqual([
-      { origin: 'scheduled', review: false, output: scheduledOutput },
-      { origin: 'interactive', review: false, output: scheduledOutput },
-      { origin: 'interactive', review: true, output: scheduledOutput },
+      { origin: 'scheduled', output: scheduledOutput },
+      { origin: 'interactive', output: scheduledOutput },
     ]);
     expect(artifactPath('write_file', { path: 'output/2026-09-04.md' }, '/wiki/output', scheduledOutput))
       .toBe('/wiki/output/日报/2026-09-04.md');
+  });
+
+  it('reads old reviewed sessions without rewriting bytes and continues with one ordinary agent', async () => {
+    const meta = { id: 'legacy-review', title: '旧审稿会话', createdAt: '2026-01-01', model: 'old', reviewMode: true };
+    store.create(meta); store.appendMessages(meta.id, [{ role: 'user', content: 'old question' }, { role: 'assistant', content: 'reviewed result' }]);
+    const file = path.join(dir, `${meta.id}.jsonl`), original = fs.readFileSync(file);
+    expect(mgr.resume(meta.id)).toMatchObject({ meta: { reviewMode: true }, display: expect.arrayContaining([
+      { role: 'assistant', text: 'reviewed result' },
+    ]) });
+    expect(agents.size).toBe(0); expect(fs.readFileSync(file)).toEqual(original);
+    expect(await mgr.send(meta.id, 'new question')).toEqual({ error: undefined });
+    expect(agents.size).toBe(1);
+    expect(store.load(meta.id)?.meta.reviewMode).toBe(true);
+    expect(fs.readFileSync(file).subarray(0, original.length)).toEqual(original);
+  });
+
+  it('rejects new automatic review sessions without creating files or agents', () => {
+    expect(() => mgr.create(undefined, { reviewMode: true })).toThrow('自动审稿已移除');
+    expect(agents.size).toBe(0); expect(store.list()).toEqual([]);
   });
 
   it('create → send → 历史落盘；首条消息定标题', async () => {
@@ -313,9 +473,72 @@ describe('SessionManager', () => {
       true,
     );
   });
+
+  it('restores source-task citations separately from Wiki ids and retains physical duplicate Wiki paths', () => {
+    const call = (id: string, name: string) => ({ id, type: 'function', function: { name, arguments: '{}' } });
+    const result = (id: string, value: object) => ({ role: 'tool', tool_call_id: id, content: JSON.stringify({ ok: true, ...value }) });
+    const source = { source_job_id: 'same', title: '原文资料', collection: 'work' };
+    const messages = [
+      { role: 'assistant', tool_calls: [call('list', 'wiki_list'), call('read', 'wiki_read_source'), call('get', 'wiki_get'), call('query', 'wiki_query')] },
+      result('list', { items: [source] }), result('read', source),
+      result('get', { entry: { id: 'same', title: '真实 Wiki', collection: 'work', wikiPath: 'work/same.md' } }),
+      result('query', { references: [{ id: 'same', title: '同名 Wiki', collection: 'other', wikiPath: 'other/same.md' }] }),
+    ];
+    const restored = extractWikiRefs(JSON.parse(JSON.stringify(messages)));
+    expect(restored.browsed).toEqual([]);
+    expect(restored.cited).toEqual([
+      { id: 'same', sourceJobId: 'same', title: '原文资料', collection: 'work' },
+      { id: 'same', wikiPath: 'work/same.md', title: '真实 Wiki', collection: 'work' },
+      { id: 'same', wikiPath: 'other/same.md', title: '同名 Wiki', collection: 'other' },
+    ]);
+    const replay = deriveDisplay([...messages, { role: 'assistant', content: 'Based on these sources.' }]);
+    expect(replay.at(-1)).toEqual({ role: 'assistant', text: 'Based on these sources.', refs: restored.cited });
+  });
+
+  it('persists distinct excerpts/versions, supersedes generic cards, and removes browsed duplicates', () => {
+    const anchor = { version: 1, revision: 'a'.repeat(64), start: 2, end: 7, quote: 'quote', page: 3 };
+    const source = { source_job_id: 'job', title: 'Source', collection: 'work' };
+    const results = [
+      ['wiki_list', { items: [source] }], ['wiki_read_source', source],
+      ['wiki_read_source', { ...source, source_anchor: anchor }],
+      ['wiki_read_source', { ...source, source_anchor: anchor }],
+      ['wiki_read_source', { ...source, source_anchor: { ...anchor, start: 20, end: 25 } }],
+      ['wiki_read_source', { ...source, source_anchor: { ...anchor, revision: 'b'.repeat(64) } }],
+      ['wiki_read_source', source],
+    ] as const;
+    const messages = results.flatMap(([name, result], i) => [
+      { role: 'assistant', tool_calls: [{ id: `${i}`, type: 'function', function: { name, arguments: '{}' } }] },
+      { role: 'tool', tool_call_id: `${i}`, content: JSON.stringify({ ok: true, ...result }) },
+    ]);
+    const restored = extractWikiRefs(JSON.parse(JSON.stringify(messages)));
+    expect(restored.browsed).toEqual([]); expect(restored.cited).toHaveLength(3);
+    expect(restored.cited[0].sourceAnchor).toEqual(anchor);
+    expect(restored.cited[1].sourceAnchor?.start).toBe(20);
+    expect(restored.cited[2].sourceAnchor?.revision).toBe('b'.repeat(64));
+    expect(deriveDisplay([...messages, { role: 'assistant', content: '回答' }]).at(-1))
+      .toEqual({ role: 'assistant', text: '回答', refs: restored.cited });
+  });
+
+  it('degrades malformed or unsupported anchors to normal document references', () => {
+    for (const source_anchor of [{ version: 99 }, { version: 1, revision: 'a'.repeat(64), start: -1, end: 4, quote: 'quote' }]) {
+      const refs = extractWikiRefs([
+        { role: 'assistant', tool_calls: [{ id: 'r', function: { name: 'wiki_read_source' } }] },
+        { role: 'tool', tool_call_id: 'r', content: JSON.stringify({ ok: true, id: 'old', title: 'Old', source_anchor }) },
+      ]);
+      expect(refs.cited).toEqual([{ id: 'old', title: 'Old', collection: undefined }]);
+    }
+  });
 });
 
 describe('artifactPath', () => {
+  it('prefers the actual collision-safe result over requested paths and rejects unsuccessful receipts', () => {
+    expect(artifactPath('write_file', { path: 'report.md' }, '/wiki/output', undefined,
+      { ok: true, path: '/wiki/output/report-2.md' })).toBe('/wiki/output/report-2.md');
+    expect(artifactPath('write_file', { path: 'report.md' }, '/wiki/output', undefined,
+      { ok: false, path: '/wiki/output/report.md' })).toBeNull();
+    expect(artifactPath('write_file', { path: 'report.md' }, '/wiki/output', undefined,
+      { ok: true, path: 'relative.md' })).toBeNull();
+  });
   const OUT = '/wiki/output';
 
   it('resolves core write_file relative path against outputDir', () => {
@@ -349,4 +572,161 @@ describe('artifactPath', () => {
   it('returns null for a relative path when outputDir is unknown', () => {
     expect(artifactPath('write_file', { path: 'report.html' }, '')).toBeNull();
   });
+});
+
+
+describe('scheduled execution receipt and cancellation', () => {
+  it('persists the session association before execution and cancels a pending approval promptly', async () => {
+    const ac = new AbortController();
+    let sessionId = '';
+    let answer = '';
+    const result = mgr.runScheduled('run', 'Scheduled', {
+      requireApproval: true, signal: ac.signal,
+      onSession: id => {
+        sessionId = id;
+        expect(store.load(id)).not.toBeNull();
+        agents.get(id)!.script = async () => {
+          answer = await agents.get(id)!.approvals!.request('exec', 'test', 'read');
+          return 'late successful response';
+        };
+      },
+    });
+    expect(events.some(event => event.kind === 'session.approvalRequest')).toBe(true);
+    const resumed = mgr.resume(sessionId);
+    expect(resumed.pendingApproval).toMatchObject({ kind: 'exec', path: 'test', preview: 'read' });
+    expect(resumed.display).toContainEqual({ role: 'user', text: 'run' });
+    ac.abort();
+    const outcome = await result;
+    expect(answer).toBe('no');
+    expect(outcome).toMatchObject({ sessionId, status: 'failed', error: 'cancelled' });
+    expect(mgr.list().find(session => session.id === sessionId)?.busy).toBe(false);
+  });
+  it('does not dispatch a model turn if cancellation occurs while recording its session receipt', async () => {
+    const ac = new AbortController();
+    let calls = 0;
+    const outcome = await mgr.runScheduled('run', 'Scheduled', {
+      signal: ac.signal, onSession: id => {
+        agents.get(id)!.script = async () => { calls++; return 'must not run'; };
+        ac.abort();
+      },
+    });
+    expect(calls).toBe(0);
+    expect(outcome.status).toBe('failed');
+  });
+  it('never reports success when the completed conversation could not be persisted', async () => {
+    const spy = vi.spyOn(store, 'appendMessages').mockImplementation(() => { throw new Error('disk full'); });
+    try {
+      const outcome = await mgr.runScheduled('run', 'Scheduled');
+      expect(outcome.status).toBe('failed');
+      expect(outcome.error).toContain('persist failed');
+    } finally { spy.mockRestore(); }
+  });
+});
+
+describe('host drain', () => {
+  it('closes admission, aborts active turns and waits for persistence even when an adapter returns late', async () => {
+    const meta = mgr.create();
+    let finish!: (reply: string) => void;
+    let signal: AbortSignal | undefined;
+    agents.get(meta.id)!.script = async (_text, opts) => {
+      signal = opts.signal;
+      return new Promise(resolve => { finish = resolve; });
+    };
+    const turn = mgr.send(meta.id, 'do work');
+    let drained = false;
+    const draining = mgr.drain().then(() => { drained = true; });
+    expect(mgr.drain()).toBe(mgr.drain());
+    expect(signal?.aborted).toBe(true);
+    await Promise.resolve();
+    expect(drained).toBe(false);
+    expect(() => mgr.create()).toThrow('stopping');
+    await expect(mgr.send(meta.id, 'must not start')).rejects.toThrow('stopping');
+    finish('late result retained for inspection');
+    expect(await turn).toEqual({ error: 'cancelled' });
+    await draining;
+    expect(store.load(meta.id)?.messages).toContainEqual({ role: 'assistant', content: 'late result retained for inspection' });
+    expect(events).toContainEqual({ kind: 'session.turnDone', sessionId: meta.id, error: 'cancelled' });
+    expect(mgr.list()[0].busy).toBe(false);
+  });
+
+  it('settles pending approval without waiting for a UI response', async () => {
+    const meta = mgr.create();
+    const agent = agents.get(meta.id)!;
+    let answer: unknown;
+    agent.script = async () => {
+      answer = await agent.approvals!.request('exec', 'command', 'preview');
+      return 'stopped';
+    };
+    const turn = mgr.send(meta.id, 'request approval');
+    await mgr.drain();
+    expect(answer).toBe('no');
+    expect(await turn).toEqual({ error: 'cancelled' });
+    expect(mgr.list()[0].pendingApprovalId).toBeUndefined();
+  });
+
+  it('does not acknowledge clean drain when conversation persistence failed', async () => {
+    const meta = mgr.create();
+    vi.spyOn(store, 'appendMessages').mockImplementation(() => { throw new Error('disk full'); });
+    await mgr.send(meta.id, 'cannot persist');
+    await expect(mgr.drain()).rejects.toThrow('disk full');
+  });
+});
+
+describe('legacy conversation preservation', () => {
+  it('opening history never constructs a runtime and keeps unknown records byte-for-byte', () => {
+    const meta = { id: 'legacy', title: 'old', createdAt: '2026-01-01T00:00:00Z', model: 'old-model' };
+    store.create(meta);
+    store.appendMessages(meta.id, [null, { role: 'future', content: 'opaque' }, { role: 'user', content: 'read without provider' }]);
+    const before = fs.readFileSync(path.join(dir, 'legacy.jsonl'));
+    const make = vi.fn(() => { throw new Error('provider unavailable'); });
+    const reader = new SessionManager(store, make, () => {});
+    const resumed = reader.resume(meta.id);
+    expect(resumed.display).toContainEqual({ role: 'user', text: 'read without provider' });
+    expect(resumed.meta.warnings).toHaveLength(2);
+    expect(make).not.toHaveBeenCalled();
+    expect(fs.readFileSync(path.join(dir, 'legacy.jsonl'))).toEqual(before);
+  });
+
+  it('continuing a legacy session preserves unknown original messages and appends only the new turn', async () => {
+    store.create({ id: 'legacy', title: 'old', createdAt: '2026-01-01T00:00:00Z', model: 'old-model' });
+    store.appendMessages('legacy', [{ role: 'future', opaque: true }, { role: 'user', content: 'old user' }]);
+    const before = fs.readFileSync(path.join(dir, 'legacy.jsonl'));
+    await mgr.send('legacy', 'new user');
+    expect(fs.readFileSync(path.join(dir, 'legacy.jsonl')).subarray(0, before.length)).toEqual(before);
+    expect(store.load('legacy')!.messages).toEqual([
+      { role: 'future', opaque: true }, { role: 'user', content: 'old user' },
+      { role: 'user', content: 'new user' }, { role: 'assistant', content: 'echo:new user' },
+    ]);
+  });
+
+  it('does not accept a turn on corrupt history or a duplicate turn while busy', async () => {
+    fs.writeFileSync(path.join(dir, 'bad.jsonl'), 'broken\n{"type":"msg","m":{"role":"user","content":"recoverable"}}\n');
+    expect(mgr.resume('bad')).toMatchObject({ meta: { readOnly: true }, display: [{ role: 'user', text: 'recoverable' }] });
+    expect(() => mgr.startTurn('bad', 'do not run')).toThrow();
+    expect(agents.size).toBe(0);
+    const task = mgr.create();
+    let finish!: (reply: string) => void;
+    agents.get(task.id)!.script = () => new Promise(resolve => { finish = resolve; });
+    const running = mgr.send(task.id, 'first');
+    expect(() => mgr.startTurn(task.id, 'second')).toThrow('busy');
+    expect(() => mgr.delete(task.id)).toThrow('busy');
+    finish('done');
+    await running;
+    expect(store.load(task.id)!.messages).toHaveLength(2);
+  });
+});
+
+it('historical viewing tolerates unknown payloads and renders text blocks without normalizing storage', () => {
+  expect(() => deriveDisplay([null, 4, [], { role: 'assistant', tool_calls: [null, 1, { id: 'bad', function: { name: 3, arguments: {} } }] }])).not.toThrow();
+  expect(deriveDisplay([{ role: 'user', content: [{ type: 'text', text: 'old image question' }, { type: 'image_url', image_url: { url: 'data:opaque' } }] }]))
+    .toEqual([{ role: 'user', text: 'old image question\n[图片]' }]);
+});
+
+
+it.each(['wikiPaths', 'sourceJobIds'] as const)('forwards a %s-only selection and does not persist it into the next turn', async kind => {
+  const session = mgr.create(), seen: unknown[] = [];
+  agents.get(session.id)!.script = async (_text, options) => { seen.push(options.scope); return 'done'; };
+  const scope = { collections: [], folders: [], entryIds: [], [kind]: [kind === 'wikiPaths' ? 'work/file.md' : 'source-job'] };
+  await mgr.send(session.id, 'selected', scope); await mgr.send(session.id, 'next');
+  expect(seen).toEqual([scope, undefined]);
 });

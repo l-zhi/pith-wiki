@@ -1,37 +1,49 @@
+import React from 'react';
 import {
   Blocks,
   CalendarClock,
   Folder,
-  Inbox as InboxIcon,
   LayoutDashboard,
   MessageCircle,
   Settings2,
-  Sparkles,
+  FileOutput,
+  Search,
+  Plus,
   Waypoints,
-  Zap,
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { SidebarItem, StatusDot } from '../ds';
+import { SidebarItem } from '../ds';
 import { LogoLockup } from '../Logo';
 import { useStore } from '../store';
+import { CreateWiki } from './CreateWiki';
 
 /**
- * 玻璃侧边栏（设计稿 Sidebar.jsx）：红绿灯留白 + 品牌、Chat/Inbox/Dashboard 导航、
- * Collections 列表（watch 点 + 计数）、底部 provider 信息 + 主题切换。
+ * 玻璃侧边栏：红绿灯留白 + 品牌、统一仪表盘导航、
+ * Collections 分区与计数、底部本地资料／已配置模型及设置入口。
  */
 export function Sidebar() {
+  const [creating, setCreating] = React.useState(false);
   const nav = useStore((s) => s.nav);
   const setNav = useStore((s) => s.setNav);
   const collections = useStore((s) => s.collections);
+  const collectionsLoading = useStore(s => s.collectionsLoading);
+  const collectionsError = useStore(s => s.collectionsError);
+  const refreshCollections = useStore(s => s.refreshCollections);
   const collection = useStore((s) => s.collection);
   const openCollection = useStore((s) => s.openCollection);
   const showCollectionMenu = useStore((s) => s.showCollectionMenu);
   const queue = useStore((s) => s.queue);
+  const queueError = useStore(s => s.queueError);
+  const searchOpen = useStore(s => s.globalSearchOpen);
+  const openLibrarySearch = useStore(s => s.openLibrarySearch);
+  const localProfile = useStore(s => s.localProfile);
   const boot = useStore((s) => s.boot);
   const { t, i18n } = useTranslation();
 
-  const inboxCount = queue ? queue.counts.pending + queue.counts.dead : 0;
-  // output（生成产物）从普通 collection 列表里抽出，提升为顶部固定导航 tab
+  const unfinishedCount = !queueError && !queue?.readError
+    ? queue?.jobs?.filter(job => job.status !== 'completed' && job.status !== 'cancelled').length ?? 0
+    : 0;
+  // 输出在集合区内单独分隔，保留实际配置的集合名称。
   const outputCol = collections.find((c) => c.output);
   const normalCols = collections.filter((c) => !c.output);
 
@@ -50,21 +62,10 @@ export function Sidebar() {
       }}
     >
       {/* 红绿灯区域（hiddenInset 时由系统绘制）+ 品牌 */}
-      <div
-        className="titlebar-drag"
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          gap: 8,
-          padding: '0 14px 0 84px',
-          height: 'var(--titlebar-h)',
-          flex: 'none',
-        }}
-      >
-        <LogoLockup size={22} variant="simple" fontSize={17} />
-        <span style={{ marginLeft: 'auto', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-          <StatusDot tone={boot?.ready ? 'ready' : 'dead'} pulse={boot?.ready} size={7} />
-        </span>
+      <div className="titlebar-drag sidebar-titlebar">
+        <span className="sidebar-brand"><LogoLockup size={20} variant="simple" fontSize={16} gap={6} /></span>
+        <button type="button" className="lb-icon global-search-trigger" aria-label="搜索全部资料" title="搜索全部资料" aria-haspopup="dialog" aria-expanded={searchOpen}
+          onClick={() => openLibrarySearch()}><Search size={17} /></button>
       </div>
 
       <div
@@ -81,15 +82,9 @@ export function Sidebar() {
           {t('nav.chat')}
         </SidebarItem>
         <SidebarItem
-          icon={<InboxIcon size={16} />}
-          count={inboxCount > 0 ? inboxCount : null}
-          selected={nav === 'inbox'}
-          onClick={() => setNav('inbox')}
-        >
-          {t('nav.inbox')}
-        </SidebarItem>
-        <SidebarItem
           icon={<LayoutDashboard size={16} />}
+          count={unfinishedCount > 0 ? unfinishedCount : null}
+          title={unfinishedCount > 0 ? t('nav.unfinishedTasks', { count: unfinishedCount }) : undefined}
           selected={nav === 'dashboard'}
           onClick={() => setNav('dashboard')}
         >
@@ -104,32 +99,25 @@ export function Sidebar() {
         <SidebarItem icon={<CalendarClock size={16} />} selected={nav === 'schedule'} onClick={() => setNav('schedule')}>
           {t('nav.schedule')}
         </SidebarItem>
-        {/* output 是 pith 自己的产物，提升为固定 tab（✨ + amber），区别于知识 collection */}
-        {outputCol && (
-          <SidebarItem
-            icon={<Sparkles size={16} />}
-            iconTone="var(--status-done)"
-            count={outputCol.count}
+        <div style={{ padding: '14px 8px 5px', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}><span className="pith-eyebrow">{t('nav.collections')}</span>
+          <button className="lb-icon" title="新建文档" aria-label="新建文档" onClick={() => setCreating(true)}><Plus size={15}/></button></div>
+        {collectionsError && <div role="alert" className="sidebar-collections-error" style={{ padding: '8px 10px', fontSize: 'var(--text-caption)', color: 'var(--text-secondary)', lineHeight: 1.6 }}>
+          <p style={{ margin: '0 0 6px' }}>{collectionsError}</p>
+          <button className="lb-search-retry" type="button" disabled={collectionsLoading} onClick={() => void refreshCollections()}>{t('nav.retryCollections')}</button>
+        </div>}
+        {collectionsLoading && collections.length === 0 && <p role="status" style={{ padding: '8px 10px', fontSize: 'var(--text-caption)', color: 'var(--text-tertiary)' }}>{t('nav.loading')}</p>}
+        {outputCol && <>
+          <SidebarItem icon={<FileOutput size={16} />} count={outputCol.count}
             selected={nav === 'library' && collection === outputCol.id}
-            onClick={() => void openCollection(outputCol.id)}
-            onContextMenu={(event) => {
-              event.preventDefault();
-              void showCollectionMenu(outputCol.id, i18n.resolvedLanguage ?? i18n.language);
-            }}
-          >
-            {t('nav.output')}
-          </SidebarItem>
-        )}
+            onClick={() => void openCollection(outputCol.id)}>{t('nav.output')}</SidebarItem>
+          {normalCols.length > 0 && <div role="separator" style={{ margin: '10px 8px', borderTop: '1px solid var(--separator)' }} />}
+        </>}
 
-        <div style={{ padding: '14px 8px 5px', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-          <span className="pith-eyebrow">{t('nav.collections')}</span>
-        </div>
         {normalCols.map((c) => (
           <SidebarItem
             key={c.id}
             icon={<Folder size={16} />}
             count={c.count}
-            dotTone={c.watch ? 'watch' : undefined}
             selected={nav === 'library' && collection === c.id}
             onClick={() => void openCollection(c.id)}
             onContextMenu={(event) => {
@@ -140,7 +128,7 @@ export function Sidebar() {
             {c.id}
           </SidebarItem>
         ))}
-        {normalCols.length === 0 && (
+        {!collectionsLoading && !collectionsError && normalCols.length === 0 && (
           <p style={{ padding: '8px 10px', fontSize: 'var(--text-caption)', color: 'var(--text-tertiary)' }}>
             {t('nav.noCollections')}
           </p>
@@ -151,7 +139,10 @@ export function Sidebar() {
       <div style={{ flex: 'none', padding: 10, borderTop: '0.5px solid var(--separator)' }}>
         <button
           type="button"
-          onClick={() => setNav('settings')}
+          className="sidebar-settings"
+          aria-label={t('settings.title')}
+          onClick={() => useStore.getState().openSettings('profile')}
+          aria-current={nav === 'settings' ? 'page' : undefined}
           style={{
             display: 'flex',
             alignItems: 'center',
@@ -173,16 +164,16 @@ export function Sidebar() {
               borderRadius: '50%',
               alignItems: 'center',
               justifyContent: 'center',
-              background: 'var(--status-done-soft)',
-              color: 'var(--status-done)',
+              background: 'var(--accent-soft)',
+              color: 'var(--text-primary)',
               flex: 'none',
             }}
           >
-            <Zap size={14} />
+            <span aria-hidden="true">{localProfile.avatar}</span>
           </span>
           <span style={{ flex: 1, minWidth: 0 }}>
-            <span style={{ display: 'block', fontSize: 'var(--text-subhead)', fontWeight: 600, color: 'var(--text-primary)' }}>
-              {boot?.provider ?? '…'}
+            <span style={{ display: 'block', fontSize: 'var(--text-subhead)', fontWeight: 600, color: 'var(--text-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {localProfile.name || t('localPreferences.defaultName')}
             </span>
             <span
               style={{
@@ -194,12 +185,13 @@ export function Sidebar() {
                 whiteSpace: 'nowrap',
               }}
             >
-              {boot?.model ?? t('nav.loading')}
+              {boot ? boot.ready ? `${boot.provider} · ${boot.model}` : `${t('nav.localLibrary')} · ${t('nav.configureModel')}` : t('nav.loading')}
             </span>
           </span>
           <Settings2 size={15} style={{ color: 'var(--text-tertiary)', flex: 'none' }} />
         </button>
       </div>
+      {creating && <CreateWiki onClose={() => setCreating(false)}/>}
     </aside>
   );
 }
