@@ -183,10 +183,37 @@ export function resolveCollectionForFile(
     // 文件直接挂在 watch root：没有子目录可作为 collection
     return target.fallbackCollection ?? null;
   }
-  const firstSeg = segs[0];
-  if (target.subdirAlias[firstSeg]) return target.subdirAlias[firstSeg];
+  return collectionForSubdir(segs[0], target);
+}
+
+function collectionForSubdir(firstSeg: string, target: ResolvedWatchTarget): string | null {
+  if (Object.hasOwn(target.subdirAlias, firstSeg)) return target.subdirAlias[firstSeg];
   if (isFilesystemSafeName(firstSeg)) return firstSeg;
   return target.fallbackCollection ?? null;
+}
+
+/** Shallow directory metadata for the collection sidebar. Never opens source files. */
+export function watchSubdirectoryFolders(targets: ResolvedWatchTarget[]): Map<string, string[]> {
+  const folders = new Map<string, string[]>();
+  for (const target of targets) {
+    if (target.collection || !target.collectionFromSubdir || target.recursive === false) continue;
+    try {
+      if (fs.realpathSync(target.path) !== target.realPath) continue;
+      for (const child of fs.readdirSync(target.path, { withFileTypes: true })) {
+        const dir = path.join(target.path, child.name);
+        if (!child.isDirectory() || isDefaultIgnored(dir) || ignoredByUser(target, dir)) continue;
+        const id = collectionForSubdir(child.name, target);
+        if (!id) continue;
+        const paths = folders.get(id) ?? [];
+        if (!paths.includes(dir)) paths.push(dir);
+        folders.set(id, paths);
+      }
+    } catch (error) {
+      // A disconnected or inaccessible root has no browsable child folders.
+      if (!['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
+    }
+  }
+  return folders;
 }
 
 /**

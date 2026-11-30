@@ -739,6 +739,7 @@ export type EngineEvent =
   | { kind: 'engine.disconnected'; reason: string }
   /** 队列状态变化推送（Engine 内部 2s 比对一次，有变化才发）。带全量 digest，UI 免请求。 */
   | { kind: 'queue.update'; digest: QueueDigestDTO }
+  | { kind: 'library.collectionsChanged' }
   | { kind: 'library.changed'; wikiPath: string }
   /** 定时任务有变化（tick 触发 / run 完成 / CRUD）。UI 收到后重新拉 schedule.list。 */
   | { kind: 'schedule.update' };

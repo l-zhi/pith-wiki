@@ -39,6 +39,21 @@ it('recovers missed startup files while preserving new-files-only exclusions and
   expect(closed).toHaveBeenCalledOnce();
 });
 
+it('collects a file inside a newly added subdirectory under its first-level collection', async () => {
+  const opts = options();
+  const run = runWatcher({ ...opts, targets: [{ path: folder, collectionFromSubdir: true, processing: 'source' }],
+    onReady: () => {
+      const subdir = path.join(folder, '项目', '会议');
+      fs.mkdirSync(subdir, { recursive: true });
+      fs.writeFileSync(path.join(subdir, '笔记.md'), 'notes');
+    } });
+  try {
+    await vi.waitFor(() => expect(Object.values(store.load().jobs)).toMatchObject([
+      { collection: '项目', subpath: '会议', file: path.join(folder, '项目', '会议', '笔记.md') },
+    ]), { timeout: 2500 });
+  } finally { ac.abort(); await run; }
+});
+
 it('periodically collects a later missed event exactly once without requeuing completed work', async () => {
   let ready!: () => void; const started = new Promise<void>(resolve => { ready = resolve; });
   const run = runWatcher({ ...options(), onReady: ready });

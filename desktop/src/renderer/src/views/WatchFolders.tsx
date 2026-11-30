@@ -75,6 +75,7 @@ function WatchFolderForm({ draft, revision, otherPaths, disabled, onApply, onClo
         ? { collectionFromSubdir: true, collection: '', fallbackCollection: value.fallbackCollection || '收集资料' }
         : { collectionFromSubdir: false, collection: value.collection || '收集资料' })}>
         <option value="fixed">归入一个集合</option><option value="subdir">按一级子文件夹划分集合</option></select></label>
+      {value.collectionFromSubdir && <p className="wf-note">{value.recursive === false ? '勾选“包含子文件夹”，即可按一级子文件夹显示集合。' : '一级子文件夹会自动出现在左侧集合中，空文件夹显示为 0 份资料。更深层的资料归入所属集合。'}</p>}
       {value.collectionFromSubdir ? <label className="wf-field"><span>根目录文件归入</span><input value={value.fallbackCollection ?? ''} placeholder="留空则跳过根目录文件" onChange={e => change({ fallbackCollection: e.target.value })}/></label>
         : <label className="wf-field"><span>集合名称</span><input value={value.collection ?? ''} onChange={e => change({ collection: e.target.value })}/></label>}
       <label className="wf-field"><span>收集之后</span><select value={value.processing ?? 'wiki'} onChange={e => change({ processing: e.target.value as 'source' | 'wiki' })}>
@@ -93,6 +94,7 @@ function WatchFolderForm({ draft, revision, otherPaths, disabled, onApply, onClo
       {!!preview.samples.length && <div className="wf-table"><table><thead><tr><th>文件（最多展示 30 份）</th><th>集合</th><th>处理</th></tr></thead><tbody>{preview.samples.map(row => <tr key={row.path}><td>{row.path}</td><td>{row.collection}</td><td>{{ new: '新增', task: '保留任务', wiki: '复用 Wiki' }[row.status]}</td></tr>)}</tbody></table></div>}
       <p className="wf-note">预览只查看目录与登记信息，不保存设置、不入队，也不会下载 iCloud 文件。文件可能继续变化，实际收集时重新检查。隐藏文件、缓存目录和符号链接不扫描。</p>
     </div>}
+    <p className="wf-note">修改范围后，请先预览，再点击“应用到设置”，最后在设置页点击“保存”。</p>
     <div className="wf-actions"><button onClick={onClose}>取消</button><button disabled={locked || !preview} onClick={() => onApply(value)}>应用到设置</button></div>
   </section>;
 }
