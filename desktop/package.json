@@ -1,25 +1,36 @@
 {
   "name": "@pith/desktop",
-  "version": "0.6.1",
+  "version": "0.7.0",
   "description": "pith — local-first LLM second brain, desktop app (Electron shell over the pith-wiki core)",
   "private": true,
   "type": "module",
   "main": "out/main/index.js",
   "scripts": {
-    "dev": "electron-vite dev",
-    "build": "electron-vite build",
-    "start": "electron-vite preview",
+    "dev": "npm run build:native && node scripts/desktop-launch.mjs dev",
+    "build": "npm run build:native && electron-vite build",
+    "start": "node scripts/desktop-launch.mjs preview",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
     "test": "vitest run",
     "test:watch": "vitest",
-    "pack": "electron-vite build && electron-builder --dir",
-    "dist": "electron-vite build && electron-builder",
-    "dist:mac:release": "node scripts/macos-release.mjs check && electron-vite build && electron-builder --mac --config electron-builder.mac-release.cjs --publish never && node scripts/macos-release.mjs finalize"
+    "pack": "npm run build:native && electron-vite build && electron-builder --dir",
+    "dist": "npm run build:native && electron-vite build && electron-builder",
+    "dist:mac:release": "node scripts/macos-release.mjs check && npm run build:native && electron-vite build && electron-builder --mac --config electron-builder.mac-release.cjs --publish never && node scripts/macos-release.mjs finalize",
+    "build:native": "node scripts/build-image-text.mjs",
+    "test:ocr:native": "npm run build:native && PITH_NATIVE_OCR_TEST=1 vitest run tests/imageText.native.test.ts"
   },
   "dependencies": {
     "@earendil-works/pi-agent-core": "^0.82.1",
     "@earendil-works/pi-ai": "^0.82.1",
+    "@modelcontextprotocol/sdk": "1.29.0",
+    "@opentelemetry/api": "1.9.0",
+    "@opentelemetry/otlp-transformer": "0.223.1",
+    "@opentelemetry/resources": "2.12.1",
+    "@opentelemetry/sdk-trace": "2.12.1",
+    "ajv": "8.20.0",
+    "ajv-formats": "3.0.1",
     "chokidar": "^5.0.0",
+    "cron-parser": "5.10.4",
+    "electron-updater": "6.8.12",
     "fast-glob": "^3.3.3",
     "graphology": "^0.26.0",
     "graphology-layout": "^0.6.1",
@@ -28,9 +39,11 @@
     "i18next": "^26.3.1",
     "mailparser": "^3.9.8",
     "mammoth": "^1.12.0",
+    "micromatch": "^4.0.8",
     "openai": "^4.71.1",
     "p-queue": "^8.0.1",
     "pdf-parse": "^2.4.5",
+    "pdfjs-dist": "5.4.296",
     "react-i18next": "^17.0.8",
     "sigma": "^3.0.3",
     "turndown": "^7.2.4",
@@ -38,6 +51,7 @@
   },
   "devDependencies": {
     "@types/mailparser": "^3.4.6",
+    "@types/micromatch": "^4.0.10",
     "@types/node": "^20.14.10",
     "@types/react": "^18.3.3",
     "@types/react-dom": "^18.3.0",
@@ -58,7 +72,7 @@
   },
   "build": {
     "appId": "io.opensci.pith",
-    "productName": "pith",
+    "productName": "Pith",
     "directories": {
       "buildResources": "resources"
     },
@@ -103,6 +117,15 @@
             "x64"
           ]
         }
+      ],
+      "extraResources": [
+        {
+          "from": ".cache/native/image-text",
+          "to": "native/image-text"
+        }
+      ],
+      "binaries": [
+        "Contents/Resources/native/image-text"
       ]
     },
     "win": {

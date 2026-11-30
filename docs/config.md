@@ -1,128 +1,112 @@
-# Configuration and on-disk layout
+# Desktop configuration and data locations
 
-> 中文版 → [config.zh-CN.md](./config.zh-CN.md)
+[中文](config.zh-CN.md) · [Source setup](install.zh-CN.md)
 
-- [Configuration precedence](#configuration-precedence)
-- [Field reference](#field-reference)
-- [Additional read paths](#additional-read-paths)
-- [On-disk layout](#on-disk-layout)
+The current user interface is the desktop application. Edit common preferences in Settings and save explicitly. A failed read can be retried; background refreshes preserve unsaved drafts. API providers, the default chat provider and the Wiki provider are saved together. Retired terminal commands and historical CLI providers are not current configuration interfaces.
 
----
+Settings has six categories: Profile, Providers and models, Appearance, General, Watched folders, and Updates. Switching categories preserves unsaved configuration drafts; the fixed footer provides Save and Discard. Closing Settings returns to the previous page. Local display preferences in Profile and Appearance save immediately as indicated by their controls.
 
-## Configuration precedence
+## Profiles and precedence
 
-```
-CLI flag  >  environment variable  >  ~/.pith-wiki/config.json  >  built-in default
-```
+| Entry point | Default without `PITH_WIKI_HOME` |
+| --- | --- |
+| `npm run dev` (desktop development) | `~/.pith-wiki-dev` |
+| `npm start` (built desktop preview), installed application | `~/.pith-wiki` |
+| `npm run mcp` (source MCP server) | `~/.pith-wiki-dev` |
+| `node dist/bin/pith-mcp.js` (built MCP server) | `~/.pith-wiki` |
 
-Want a complete `config.json` to copy from? See
-[docs/config.example.json](config.example.json) — multi-provider + watchDirs +
-queue + custom paths, every field. Pick the parts you need and paste them into
-`~/.pith-wiki/config.json`.
+Set `PITH_WIKI_HOME` to select a profile explicitly. It changes default locations; **it does not move data or rebind absolute paths in existing configuration**. Follow [backup and recovery](backup-recovery.md) before taking over a real library. A backup copy is not a new writable library merely because this variable points to it.
 
----
+Normal desktop configuration resolves supported environment variables before the profile's `config.json`, then built-in defaults. Only documented environment variables apply. Internal programmatic overrides used for controlled recovery and testing take higher precedence; these are not retired CLI flags. The default file is `<profile>/config.json`; `PITH_WIKI_CONFIG_PATH` selects another file. Exit the application before editing configuration manually, then restart it.
 
-## Field reference
+**There is no `.env` loader.** Credentials are stored in provider fields or the `secrets` map in local `config.json`. This file contains plaintext secrets; keep it out of Git and chat. Application saves preserve unknown fields, check concurrent revisions and retain the prior file bytes in the adjacent `config.json.history/` directory. Those history files can also contain credentials.
 
-| Field | Env var | Default |
+The [example configuration](config.example.json) is a template with placeholder endpoint/model values, no data-path overrides and workers/watchers disabled. It is not a replacement for an existing configuration. Keep existing profiles intact and change individual settings through the application.
+
+## Models and credentials
+
+- `providers` maps names to API configurations. Desktop chat uses API + pi.
+- `activeProvider` selects the default chat provider; `PITH_WIKI_PROVIDER` can override it.
+- `hydrationProvider` selects the Wiki-generation provider separately. When omitted, API chat configuration is reused; legacy non-API chat configuration uses the compatible API-provider fallback. An invalid explicit selection fails rather than silently selecting a different paid model.
+- A provider can hold a literal `apiKey`, or use `apiKeyEnv` to name an entry in `secrets`. A literal provider key wins over that reference; an existing external environment variable wins over the corresponding file secret.
+- `supportsJsonMode` describes the provider's JSON-mode support. Disable it only for an endpoint that rejects that parameter; generated results are still validated.
+- Legacy top-level `apiKey`, `baseURL` and `model` remain readable when no provider is selected. Endpoint/model defaults come from the current program configuration. Historical `claude-code`, `codex` and `pi` records are retained but no longer launch chat delegates.
+
+Local reading and search do not require a model. Without credentials, the sidebar shows “Local library” and chat offers “Configure chat model” with sending disabled. Saving displays the selected model; this indicates configuration, not verified remote connectivity or answer quality. Model-list retrieval and short diagnostic requests are explicit actions, separate from saving or switching providers; see [provider diagnostics](provider-diagnostics.md). Choose an API explicitly before continuing a legacy conversation; see [session compatibility](session-api-continuation.md).
+
+## Common fields
+
+This is a focused reference, not the complete schema. See [src/config.ts](../src/config.ts) for other fields.
+
+| Field | Environment variable | Default / meaning |
 | --- | --- | --- |
-| `apiKey` | `DEEPSEEK_API_KEY` | _required_ (only for ingest / REPL; superseded by the active provider entry when `providers` is configured) |
-| `baseURL` | `PITH_WIKI_BASE_URL` | `https://api.deepseek.com` |
-| `model` | `PITH_WIKI_MODEL` | `deepseek-chat` |
-| `providers` | _(no env, complex shape)_ | `{}` (see [usage.md#switching-providers](usage.md#switching-providers)) |
-| `activeProvider` | `PITH_WIKI_PROVIDER` | _unset_ (CLI `--provider` takes priority) |
-| `wikiRoot` | `PITH_WIKI_ROOT` | `~/.pith-wiki/wiki-data` |
-| `workspaceRoot` | `PITH_WIKI_WORKSPACE` | `<cwd>` |
-| `readOnly` | `PITH_WIKI_READ_ONLY` | `false` |
-| `additionalReadPaths` | `PITH_WIKI_READ_PATHS` (JSON array or `:`-separated) | `[]` |
-| `queueStatePath` | _(no env)_ | `~/.pith-wiki/queue/state.json` |
-| `queueLogDir` | _(no env)_ | `~/.pith-wiki/queue/logs` |
-| `queueConcurrency` | _(no env)_ | `2` |
-| `queueMaxAttempts` | _(no env)_ | `3` |
-| `queueAutoStart` | _(no env)_ | `true` (CLI `--no-auto-queue` disables) |
-| `watchDirs` | _(no env)_ | `[]` (see [usage.md#directory-watcher](usage.md#directory-watcher)) |
-| `watchAutoStart` | _(no env)_ | `true` (CLI `--no-auto-watch` disables) |
-| `outputDir` | _(no env)_ | `<wikiRoot>/output/transcripts` |
-| `transcriptEnabled` | _(no env)_ | `true` (CLI `--no-transcript` disables) |
-| `digestCollection` | _(no env)_ | `output` (default collection for `/digest`) |
-| `cacheConverted` | _(no env)_ | `true` (CLI `--no-cache` disables) |
-| `soulFile` | `PITH_WIKI_SOUL` | _auto-discovered_ (see SOUL.md.example) |
-| `maxToolPayloadBytes` | _(no env)_ | `100000` |
-| `configPath` | `PITH_WIKI_CONFIG_PATH` | `~/.pith-wiki/config.json` |
-| `PITH_WIKI_HOME` | `PITH_WIKI_HOME` | `~/.pith-wiki/` — overrides the entire home directory location (useful for dev/prod isolation) |
+| `wikiRoot` | `PITH_WIKI_ROOT` | `<profile>/wiki-data` |
+| `workspaceRoot` | `PITH_WIKI_WORKSPACE` | The desktop engine runs from the profile directory |
+| `additionalReadPaths` | `PITH_WIKI_READ_PATHS` | `[]`; extends reads, not writes |
+| `readOnly` | `PITH_WIKI_READ_ONLY=true` | `false`; recovery copies use a dedicated read-only window |
+| `queueStatePath` / `queueLogDir` | None | `<profile>/queue/state.json` / `logs/` |
+| `queueConcurrency` / `queueMaxAttempts` | None | `2` / `3` |
+| `queueAutoStart` | None | `true`; disabling stops automatic ordinary queue-worker startup |
+| `watchDirs` / `watchAutoStart` | None | `[]` / `true`; preview and enable in Settings |
+| `scheduleStatePath` | None | `<profile>/schedule/state.json` |
+| `digestCollection` | None | `output`, the output collection name |
+| `outputDir` | None | `<wikiRoot>/output/transcripts`; excluded historical raw-record subtree, not the output collection root |
+| `cacheConverted` | None | `true`, conversion caching |
+| `requestTimeoutMs` | `PITH_WIKI_TIMEOUT_MS` | `120000`, per model request |
+| `maxSteps` | `PITH_WIKI_MAX_STEPS` | `25`, tool-loop limit |
+| `maxContextTokens` | `PITH_WIKI_MAX_CONTEXT_TOKENS` | `256000`, also bounded by known model windows; currently estimated conservatively from UTF-8 bytes |
+| `commandTimeoutMs` / `httpTimeoutMs` | None | `60000` / `30000` |
+| `maxToolPayloadBytes` | None | `100000` |
+| `skillDirs` | `PITH_WIKI_SKILLS` | Profile and workspace `skills/`; later matching names take precedence |
+| `soulFile` | `PITH_WIKI_SOUL` | Discover profile/workspace `SOUL.md` by default |
+| `securityEnabled` | `PITH_WIKI_SECURITY` | `true`, outbound sensitive-data filtering |
+| `securityRulesFiles` | `PITH_WIKI_SECURITY_RULES` | Profile/workspace `security.json` |
+| `notifications` | None | `{ "enabled": false, "sound": false }` |
+| `telemetry` | None | Optional and off by default; see [telemetry](telemetry.md) |
 
----
+Use absolute paths to avoid differences in launch directories; not every path field expands `~`. Legacy fields such as `transcriptEnabled`, `historyFile` and `agentImpl` do not restore the terminal transcript writer or old Agent loop. Desktop conversations live in `sessions/`, separately from historical transcripts.
 
-## Additional read paths
+### Additional readable directories
 
-By default, the `read_file` / `list_dir` tools can only see files inside the
-current workspace and `wikiRoot`. To let the LLM consult external reference
-material (a notes vault, a papers folder…) **without giving it write access**,
-configure additional read paths:
+Add only the directories you intend to expose in `config.json`:
 
-```bash
-# CLI flag (repeatable)
-pith-wiki --read-path ~/notes --read-path ~/research/papers
-
-# Environment variable / .env — JSON array recommended, `~` auto-expands
-PITH_WIKI_READ_PATHS=["~/notes", "~/research/papers"]
-
-# Env var also supports a separator-joined string (POSIX `:` / Windows `;`)
-PITH_WIKI_READ_PATHS=/Users/me/notes:/Users/me/research/papers
-
-# ~/.pith-wiki/config.json
+```json
 { "additionalReadPaths": ["/Users/me/notes", "/Users/me/research/papers"] }
 ```
 
-**Two effects**:
+`read_file` and `list_dir` can access the workspace, Wiki root and these directories. `write_file` remains limited to workspace/Wiki roots and retains the existing Wiki-protection checks. Read scope does not enable a watcher or authorize regenerating existing content; preview and select watched directories separately in Settings. Realpath checks reject symlink escapes. Source reads/imports also enforce their respective scope and access rules. See [security](security-model.md) and [source reading and watchers](source-reading.md).
 
-1. **Read expansion**: `read_file` / `list_dir` tools can reach these
-   directories. `write_file` is still locked to `workspaceRoot ∪ wikiRoot`.
-2. **Ingest gate**: `pith-wiki ingest --file <p>` and the `--batch` / `--dir`
-   modes require source files to fall within
-   `workspaceRoot ∪ wikiRoot ∪ additionalReadPaths`. Ingesting from a path
-   outside the sandbox is rejected immediately. This blocks accidents like
-   `pith-wiki ingest --file /etc/passwd`.
+### Task completion notifications
 
-All paths go through `realpath` normalization; symlinks that escape the sandbox
-are still rejected. Sandbox design details in
-[docs/security-model.md](security-model.md).
+Enable notifications and optional sound in Settings, then save. Only newly completed queue tasks notify; startup does not replay historical completions, and failures/cancellations do not count. Foreground notifications are in-app; background notifications request OS delivery and contain only a count. Clicking opens the dashboard. Delivery and sound depend on system settings. Tasks do not continue after the application exits. Disabling `queueAutoStart` is not a substitute for stopping writes and backing up: scheduling and other write paths have separate lifecycles.
 
----
+### Local display preferences
 
-## On-disk layout
+Settings provides a display name and six built-in avatars for this device’s interface. The sidebar retains the model configuration status below the name. Enter saves a name; Escape cancels. Avatar choices save immediately. Choose pith red or neutral controls independently of light/dark mode.
 
-All pith-wiki local data lives under `~/.pith-wiki/` — **never touches your
-workspace**:
+Like the existing theme/language preferences, these values live in Electron application local storage and survive restarts. They do not modify the library config.json, rebuild the Engine or enter model context. They are not account data and do not migrate with library backups; clearing application UI data restores defaults. A failed save shows a retry message and leaves the prior values intact.
 
-```
-~/.pith-wiki/
-├── .env                                 # default .env location (mode 600)
-├── config.json                          # optional user config
-├── history                              # REPL up-arrow command history (last N entries)
-├── SOUL.md                              # optional; persona overlay (see SOUL.md.example)
-├── wiki-data/                           # default wikiRoot — your whole wiki
-│   ├── tech/                            # collection (indexed by LibraryService)
-│   │   └── agent-loop.md                # entry: YAML frontmatter + Markdown body
-│   ├── reading/                         # collection
-│   └── output/                          # collection (default digestCollection)
-│       ├── agent-retry-policy.md        # /digest output (indexed)
-│       └── transcripts/                 # raw transcript subdir (not indexed)
-│           └── 2026-04-30T08-15-32-100Z.md   # one per REPL session
-├── queue/
-│   ├── state.json                       # persistent queue state (jobs + ring-buffer events)
-│   ├── state.json.lock                  # exists while a worker holds the lock; contains pid/ts
-│   └── logs/
-│       └── <jobId>.log                  # per-job append-only log
-└── index.json                           # LibraryService persistent entry index (cold-start speedup)
+## Data locations and compatibility
+
+The default layout is below. Custom paths may live outside the profile; backups must inventory the effective configuration rather than copy only one directory.
+
+```text
+<profile>/
+├── config.json                  # Local preferences and credentials
+├── config.json.history/         # Previous configuration bytes
+├── security.json                # Security rules, created when needed
+├── SOUL.md                      # Optional prompt preferences
+├── skills/                      # Installed declarative skills
+├── sessions/                    # Desktop conversation history
+├── queue/state.json             # Document tasks
+├── queue/logs/                  # Task logs
+├── schedule/state.json          # Schedules and execution history
+└── wiki-data/
+    ├── work/                    # Wikis and nested folders
+    └── output/                  # Output collection
+        └── transcripts/         # Historical raw records, excluded from default knowledge retrieval
 ```
 
-> **Want the wiki bundled with your workspace?** Set
-> `"wikiRoot": "/Users/me/code/myproject/wiki-data"` in
-> `~/.pith-wiki/config.json`, or `export PITH_WIKI_ROOT=...`. Add `/wiki-data/`
-> to `.gitignore` to avoid accidentally committing the data.
->
-> **Want a separate dev sandbox alongside production?** Set
-> `PITH_WIKI_HOME=~/.pith-wiki-dev` to point everything (config, queue, wiki
-> data, transcripts) at a parallel directory. The `bin/pith-wiki-dev` shim in
-> the repo does this for you.
+This diagram is not a complete backup manifest. Inventory source caches, indexes and compatibility metadata from actual state. Existing Wiki files, conversations, unknown fields and source paths stay in place; configuration updates, scanning and index rebuilds do not regenerate them. New Wiki versions require an explicit action; this release scope has no document deletion. Disconnecting Feishu/WeRead preserves committed local copies.
+
+Real upgrades use the original directory after stopping writers, backing up and checking a copy. Development and production libraries remain separate. Copies are for verification and recovery. Preserve post-upgrade additions before recovery; do not overwrite them with an older snapshot. See [backup and recovery](backup-recovery.md) and [updates and installation preparation](app-updates.md).

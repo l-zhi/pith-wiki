@@ -10,7 +10,7 @@ import type {
   ChatCompletion,
   ChatCompletionMessageToolCall,
 } from 'openai/resources/chat/completions';
-import type { Config } from '../config.js';
+import { DEFAULT_MAX_CONTEXT_TOKENS, type Config } from '../config.js';
 import { toPiContext } from './piMessageMap.js';
 import type { ChatClient } from './transport.js';
 
@@ -70,8 +70,10 @@ function customProviderModels(config: Config): {
     reasoning: true,
     input: ['text'],
     cost: ZERO_COST,
-    // pith 不做 context window 管理（agent loop 自己有 maxSteps + 预算告警），给宽松值。
-    contextWindow: 128_000,
+    // Unknown compatible endpoints use the configured input budget plus reply
+    // reserve, not a hard-coded 128K ceiling. This is local metadata, not a claim
+    // about the remote model's real window; catalog-backed models keep theirs.
+    contextWindow: (config.maxContextTokens ?? DEFAULT_MAX_CONTEXT_TOKENS) + 8_192 + 512,
     maxTokens: 8_192,
     // 保守兼容：pi-ai 会按 baseUrl 猜端点能力，猜错就会往 body 里多塞字段（实测见到过
     // `store` / `prompt_cache_key` / `prompt_cache_retention`）。pith 的用户端点五花八门

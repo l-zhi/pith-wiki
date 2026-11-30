@@ -1,6 +1,6 @@
 # PRD — 定时任务（Scheduled Tasks）
 
-状态：v1 已实现（2026-06）。本文档既是规格也是实现说明。
+状态：基础重构实现说明（2026-11-11）。整体验收状态见 [执行清单](refactor-execution-todo.md) P3-04／P5-07；安装包验收按用户决定暂缓。
 
 ## 一句话
 
@@ -15,32 +15,33 @@
 | 触发宿主 | **桌面 engine**（常驻 utilityProcess）。**App 开着才触发 + 启动补跑**；不上 OS 级后台 |
 | 调度表达 | `once`（绝对时刻）\| `cron`（5 字段 + tz），二选一存同一条 |
 | 任务体 | 一条 `input` 串，复用桌面会话执行路径（prompt / `/skill` 同源），不设结构化 payload |
-| 产出 | **每触发新开 session**，正常持久化；任务侧存指向 session 的 run 历史。**不强制 ingest**（要落盘由 agent 自己调 `wiki_ingest`） |
+| 产出 | 每次受理进入现有 QueueStore，worker 新开 session；运行历史关联会话。新输出归档到任务目录，仅文字答复可保存为 Markdown，不重新 Wiki 化旧资料 |
 | 错过补跑 | cron 折叠成 1 次 `catchUp`；once 迟到补跑；`catchUp=false` 的任务错过即 `skipped` |
-| 重叠 | 全局串行（`p-queue(concurrency=1)`）；同任务在跑时新触发跳过 |
+| 重叠 | 定时执行使用共享 worker 的串行限制；同一规则有排队、暂停或执行记录时阻止新入队 |
 | 入口 | **agent 工具** `schedule_*` + **桌面 UI**，共用 core `ScheduleService` |
-| 展示 | 日历（未来触发点 + 历史 run 叠加，月/周/agenda）+ 任务列表（双视图） |
+| 展示 | 月历与规则列表；任务进度在仪表盘，运行记录可打开关联会话 |
 
 ## 架构
 
 ```
 core（src/schedule/，UI-free 纯逻辑，唯一真相源）
-  cron.ts      手搓 5 字段 cron 求值（parse / nextFireAfter / fireTimesBetween）—— 离线、零依赖
+  cron.ts      5 字段 cron：旧任务保留本地求值，新任务用 cron-parser 处理声明时区与 DST
   types.ts     schema + 原子 IO 形状（ScheduledTask / RunRecord / ScheduleState）
   store.ts     ScheduleStore：load → mutate（同步）→ 原子写回（无 lockfile，单进程 engine）
   service.ts   ScheduleService：CRUD + nextFire + computeDue（catch-up 决策）
 
 agent 工具（src/tools/schedule.ts）
   schedule_add / list / update / delete / status
-  schedule 判别联合摊平成 kind/at/cron/tz（绕开手搓 zodToJsonSchema 不认 union）
+  schedule 参数沿用 kind/at/cron/tz；共享 ScheduleService 与参数校验
   仅桌面 engine 注入 ctx.scheduleService 时可用；否则返回「仅桌面可用」
 
 桌面 engine（desktop/src/engine/）
-  scheduler.ts     Scheduler：30s tick → computeDue → markTick → 串行执行 run/skip；
-                   启动即补跑一拍；runNow（立即触发，不推进 lastFiredAt）
+  scheduler.ts     Scheduler：30s tick → 对账已持久化任务 → computeDue → 入队／记录跳过 → markTick；
+                   不直接调用 Agent。runNow 入队并返回 Job ID，不推进自动触发游标
   bootstrap.ts     装配 ScheduleService + Scheduler；schedule_* 进 agentFactory extraTools；
                    schedule.* 请求处理 + scheduleTaskToDTO（含 upcomingFires 枚举）
   sessionManager   runScheduled(input, title)：新开 session 跑一轮，返回 {sessionId, status, preview, error}
+  共享 queue runner  持久化执行尝试与会话关联；失败／中断进入需核对，不自动重放
 
 桌面 UI（desktop/src/renderer/）
   views/Schedule.tsx  月历（未来点 + 历史 run 叠加 + 状态色图例）+ 任务列表（启停/Run now/编辑/删除/run 历史）+ 创建/编辑表单
@@ -58,29 +59,31 @@ agent 工具（src/tools/schedule.ts）
 ```ts
 ScheduledTask {
   id, input, title?,
-  schedule: {kind:'once', at} | {kind:'cron', expr, tz},
+  schedule: {kind:'once', at} | {kind:'cron', expr, tz, timeZoneMode?: 'local'|'iana'},
   enabled, catchUp,
   lastFiredAt?,            // 推进点：已处理到的 occurrence
-  runs: RunRecord[],       // 封顶 50，环形截断
+  runs: RunRecord[],       // 保留已有记录，不因新增运行自动截断
   createdAt, updatedAt,
 }
 RunRecord { runId, sessionId, firedAt, status: ok|failed|skipped|catchUp, preview?, error? }
 ScheduleState { version, tasks, lastTickAt }   // lastTickAt 用于判定停机窗口
 ```
 
+运行记录按 `runId` 幂等写入，同一记录更新已知结果时保留未知附加字段。启动对账和正常运行不会删除较早的记录，不另建归档数据库。历史随运行增长；当前状态文件仍整体读取／原子写回，不以自动清理历史换取大小上限。
+
 ## 无人值守的审批（重要）
 
-定时触发的会话是**无人值守**的。交互式审批（写文件 / `run_command` 执行命令）会 `await`
-一个「等人点 y/a/n」的 Promise —— 没人在触发时刻回答就会让整轮**永久卡死**（曾导致
-任务转圈不结束）。处理：
+定时触发的会话可能无人值守。业务命令的审批与普通聊天共用原有权限边界，等待可以取消：
 
 - 默认 **auto-approve**：`runScheduled` 用一个自动放行的审批桥（`SessionManager.create({autoApprove})`）。
-  依据——任务是用户亲手排的（standing consent）、写入受 `wikiRoot`/`workspace` 沙箱约束、
-  可执行二进制在 skill 安装时已进白名单。这样任务能真正跑通（查 lark/weread、写 output）。
+  仅适用于已安装技能声明的业务命令；通用文件写入始终限定在任务输出目录，不覆盖旧文件。
+  MCP 不继承这种批准，定时会话也不挂载通用 MCP 工具。飞书／微信读书仍需其已保存的读取能力。
 - 每任务 `requireApproval` 开关（默认 false）：true 时沿用交互式审批——只有有人在看并批准
   才完成，否则被整轮超时记 `failed`。给做敏感操作、希望「跑前确认」的任务用。
-- **整轮超时兜底** `SCHEDULED_TURN_TIMEOUT_MS`（10 分钟）：任何无超时的工具/LLM 挂起都会被
-  abort → 记 `failed`，**绝不永久挂起**。
+- 等待交互式审批时释放共享 worker 的执行名额，资料解析可以继续；答复后按同一队列的先后顺序重新取得名额才恢复 Agent，等待期间显示“等待继续执行”。取消或退出不需要先取得执行名额，尚未恢复的操作不会执行。定时任务之间仍沿用串行约束，不因释放共享名额额外并发多个定时 Agent；交互聊天保持独立会话执行。
+- 整轮超时 `SCHEDULED_TURN_TIMEOUT_MS` 为 10 分钟，向当前 Agent／工具传播取消并等待收尾。
+  成功产出后直接完成；失败或中断显示“失败”，保留已有会话与产物，不需要人工核对，不把发送取消当作远端操作已撤销。
+  归档层在执行前、答复返回后分别检查取消；迟到答复不另存报告、不发成功归档事件，已发生的操作保留供核对。
 
 ## 日期占位符（触发时解析）
 
@@ -93,7 +96,7 @@ ScheduleState { version, tasks, lastTickAt }   // lastTickAt 用于判定停机�
   `${yyyy/mm/dd +7}`、`${yyyy年mm月dd日}`、`${yyyy-mm -1m}`=上个月。
 - 基准时刻 = 本次 **occurrence 的 fireTime**（catch-up 补跑时按当初该跑的日期解析，而非补跑当下）。
 - 安全：只有含年 token（yyyy/yy）的 `${...}` 才解析，其余原样保留，绝不破坏输入。
-- `Scheduler.enqueueRun` 在 `runScheduled` 前对 input + title 解析；schedule_add 工具描述也提示
+- `Scheduler.admit` 在入队时对 input + title 解析并保存快照；schedule_add 工具描述也提示
   模型用占位符代替「昨天」；表单有占位符提示、今天/昨天快捷插入、实时「今日预览」。
 
 ## 「新增日期」语义（每日 digest 的关键）
@@ -116,21 +119,27 @@ ScheduleState { version, tasks, lastTickAt }   // lastTickAt 用于判定停机�
 ## catch-up 语义细节
 
 - `computeDue(now)`：`wasDowntime = now - lastTickAt > 2min`。
+- 没有 `lastTickAt` 的首次触发按正常运行处理，不推断记录之前的停机时间；这与已有首次运行语义一致。后续重启使用已保存的 tick 判断补跑。
 - cron：找 `(lastFiredAt ?? createdAt, now]` 内最近一次触发（折叠多次错过为一次）。
 - once：`at ≤ now` 且未触发过。
 - 停机窗口内触发 → `catchUp`（或 `catchUp=false` 时 → `skipped`，并推进 `lastFiredAt` 不再 lingering）。
-- 失败不自动重试（与 ingest 队列不同）；下个触发点照常。
-- 时区：每条 cron 自带 `tz`，**v1 求值按本机本地时区**（tz 暂作元数据，无依赖下不做跨时区/DST 换算）。
+- 失败不自动重试同一次执行，也不阻止下一日期的新任务。旧待核对记录自动归为失败；用户可查看原会话、单项重试或取消。重试时仍阻止与同规则活跃记录重叠，不自动断言远端操作已撤销。
+- 时区（基础重构更新）：新建 cron 持久化 `timeZoneMode: 'iana'`，按 `tz` 求值。旧任务缺少该字段时保留原来的本机本地求值，`tz` 仍只是历史元数据；读取不自动升级。编辑页显示原规则下次触发与原记录时区下的时间对比，用户主动切换后从保存时刻向后生效。
+- 相同调度的编辑、重命名、暂停/启用不会清空执行游标，也保留用于入队对账的规则表示。改变时刻/时区从保存时刻向后执行，不按新规则补跑创建至今的历史。
+- 指定时区使用固定版本 cron-parser；支持现有五字段语法，不扩展到秒级或随机调度。纽约 DST 缺失小时顺延、重复小时一次的行为已覆盖测试；向后查找只作定位，补跑以向前求值为准，避免 DST 反向迭代的差异。
+- 日期占位符按任务有效时区和 occurrence 日期解析，在入队时冻结；补跑不会使用补跑当天的日期。一次性和旧本地任务保持本地日期语义。日历仍以电脑本地时间展示。
+- 官方解析库文档：[cron-parser](https://github.com/harrisiirak/cron-parser)。
 
 ## 任务产物归档与检索
 
 - 每个任务首次分配固定的 `outputSubpath`，目录为 `<wikiRoot>/output/<outputSubpath>/`。
   默认由任务标题生成；同名任务加序号；改标题不会移动历史产物。旧任务首次运行时补齐。
-- 归属上下文经 Scheduler → SessionManager → Agent 传递并写入会话 meta，恢复会话、
-  切换审稿模式后仍写入原任务目录。`write_file` 的相对路径以任务目录为根；
+- 归属上下文经 Scheduler → SessionManager → Agent 传递并写入会话 meta，恢复会话后
+  继续写入原任务目录。`write_file` 的相对路径以任务目录为根；
   `wiki_ingest` 的条目同样落在任务目录。
-- 审稿结束后统一归档，覆盖内置 Agent 和委托 CLI。委托工具误写到 output 根目录时，
-  只搬本轮有改动、且被最终答复或写工具明确引用的文件，避免挪动并发对话的产物。
+- API＋pi 单轮成功后归档。只处理本轮新建且属于任务目录、被写入回执或答复明确引用的文件；已有输出不移动、不改写。聊天委托 CLI 已退役。
+- 自动审稿已移除。旧状态中的 `review` 保留用于兼容，不再额外启动 reviewer 或改写循环；
+  定时任务表单和模型工具均不提供审稿开关，旧任务继续按普通单轮对话执行。
 - Markdown 正文完整保留，自动补标题、摘要、`scheduled` 标签、`scheduledTaskId`、
   来源与日期；立即重建并持久化 Wiki 索引，可通过 `wiki_query`、`wiki_grep`、`wiki_get`
   和任务子目录 Scope 检索。不同任务的同名条目发生全库 ID 冲突时使用任务摘要后缀区分。
@@ -141,11 +150,16 @@ ScheduleState { version, tasks, lastTickAt }   // lastTickAt 用于判定停机�
 ## 已知边界 / 后续
 
 - App 关着不触发（宿主即 engine）。需要「关机也准点跑」要上 OS 级后台（launchd/cron），core 逻辑可复用，加宿主即可。
-- 日历未来点窗口：cron 枚举 now 起 90 天内、封顶 60 条；超窗口的未来月份不画未来点。
-- CLI 子命令 `pith-wiki schedule …`、`schedule run` headless 守护：未做（core 现成，加宿主 + lockfile 即可）。
-- cron 求值最远前瞻 366 天（不可能的表达式如 `0 0 30 2 *` 返回 null）。
+- 日历按当前选中月份读取完整六周网格（含相邻月日期）。`schedule.list.calendarMonth` 为 `YYYY-MM`，不传时采用本机当前月；非法月份拒绝。每个启用任务在每个显示日只投影首个未来触发点，避免高频任务耗尽全局数量上限；这不改变实际执行次数。过去日期只叠加已记录的运行，停用任务没有未来点。日界线使用本机时区，触发时间仍遵循任务的有效时区；每次翻月及后续任务事件刷新使用当前选择月。
+- 旧终端入口已退役，本轮不提供独立 CLI 调度宿主；桌面 Engine 退出后不再触发。
+- 旧本地 cron 保留 366 天前瞻兼容行为；新的指定时区任务支持跨年闰日。不可能的表达式如 `0 0 30 2 *` 返回 null。
 
 ## 测试
 
 - `tests/schedule.test.ts`：cron 解析/语义、id 派生、CRUD、computeDue 的 catch-up（折叠/迟到/跳过/禁用）。
-- `desktop/tests/scheduler.test.ts`：tick → run/skip 记录、lastFiredAt 推进、同任务重叠跳过。
+- `desktop/tests/scheduler.test.ts`：持久入队、重启对账、游标、人工核对重试、同规则重叠保护与串行执行。
+- `desktop/tests/schedulerLifecycle.test.ts`：start／stop 幂等与停止后无计时写入、跨停机窗口的补跑／跳过、入队失败不推进游标、历史提交后确认失败的幂等修复，以及旧规则／同名新规则隔离。
+- `desktop/tests/scheduleHistoryRetention.test.ts`：超过旧 50 条上限的历史保留、对账幂等、未知字段保留。
+- `desktop/tests/scheduledOutputCancellation.test.ts`：预取消不执行，迟到答复不归档、不发成功事件，旧输出字节保留。
+- `desktop/tests/queueApprovalCapacity.test.ts`：单执行名额下审批等待释放容量，答复／错误后排队恢复；资料解析与交互聊天继续，取消／退出不遗留挂起任务。
+- `tests/queue-side-effect-recovery.test.ts`：独立合成 HTTP 服务提交写入后，在响应前或终态提交前强杀真实 worker，另验证 SIGTERM 退出；新进程接管记录执行失败，禁止自动重放，保留旧 Wiki 和历史回执。该用例验证本地恢复机制，不宣称远端平台支持事务回滚或幂等。

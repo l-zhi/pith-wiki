@@ -28,7 +28,7 @@ import type { BlockHit } from './types.js';
  * （Sanitizer 映射表跨请求稳定），所以"还原入历史"不构成泄露路径。
  */
 
-const MASK_NOTE =
+export const MASK_NOTE =
   'Privacy note: some values in this conversation have been replaced with placeholders ' +
   'like [PHONE_1] or [KEYWORD_2]. Treat them as opaque literal values: copy them verbatim ' +
   'wherever the underlying value is needed, never alter/translate/expand them, and never ' +
@@ -138,6 +138,21 @@ function sanitizeParams(params: AnyRecord, sanitizer: Sanitizer): SanitizedParam
     return copy;
   });
 
+  // External MCP descriptions and schemas are also outbound user/service data.
+  // Transform text leaves instead of the JSON encoding so escaping stays valid.
+  const scrubValue = (value: unknown): unknown => {
+    if (typeof value === 'string') return scrub(value);
+    if (Array.isArray(value)) return value.map(scrubValue);
+    if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, item]) => [scrub(key), scrubValue(item)]));
+    return value;
+  };
+  const cleanTools = Array.isArray(params.tools) ? (params.tools as AnyRecord[]).map(tool => {
+    const fn = tool.function as AnyRecord | undefined;
+    return fn ? { ...tool, function: { ...fn,
+      description: typeof fn.description === 'string' ? scrub(fn.description) : fn.description,
+      parameters: scrubValue(fn.parameters) } } : tool;
+  }) : undefined;
+
   // 本请求里出现过占位符（新换的或历史 re-mask 的）→ 注入"原样保留"指令。
   // 追加到第一条 system 消息末尾；没有 system 消息时补一条在最前。
   if (anyMasked) {
@@ -152,7 +167,7 @@ function sanitizeParams(params: AnyRecord, sanitizer: Sanitizer): SanitizedParam
     }
   }
 
-  return { clean: { ...params, messages: cleanMessages }, blocked, newLabels };
+  return { clean: { ...params, messages: cleanMessages, ...(cleanTools ? { tools: cleanTools } : {}) }, blocked, newLabels };
 }
 
 /** 原地还原 completion 的所有文本承载字段，返回残留占位符总数。 */

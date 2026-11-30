@@ -478,3 +478,43 @@ describe('hydrate — 输入清洗贯穿到请求', () => {
     expect(msg).toContain('truncated'); // 超 500 字符已截断
   });
 });
+
+describe('hydration cancellation', () => {
+  it('passes the same signal into plan, write and JSON repair', async () => {
+    const { client } = makeMockClient([JSON.stringify({ outline: ['One', 'Two', 'Three'], target_chars: 600 }), '{ broken', validOutput]);
+    const ac = new AbortController();
+    const hydrator = new HydrationService(client, 'test', lib);
+    await hydrator.hydrate({ rawContent: 'document '.repeat(500), source: { type: 'inline' }, collectionId: 'tech', signal: ac.signal });
+    const calls = vi.mocked(client.chat.completions.create).mock.calls;
+    expect(calls).toHaveLength(3);
+    for (const call of calls) expect(call[1]?.signal).toBe(ac.signal);
+  });
+  it('does not start the write pass when the plan was cancelled', async () => {
+    const { client } = makeMockClient([validOutput]);
+    const ac = new AbortController();
+    vi.mocked(client.chat.completions.create).mockImplementationOnce(async () => {
+      ac.abort();
+      throw new Error('request aborted');
+    });
+    const hydrator = new HydrationService(client, 'test', lib);
+    await expect(hydrator.hydrate({ rawContent: 'long document '.repeat(400), source: { type: 'inline' }, collectionId: 'tech', signal: ac.signal })).rejects.toThrow();
+    expect(client.chat.completions.create).toHaveBeenCalledTimes(1);
+  });
+});
+
+
+it('marks newly generated model tags as suggestions without changing an existing Wiki', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pith-model-tag-origin-'));
+  try {
+    const library = new LibraryService(root, { persist: false });
+    const original = library.putNew(entry({ id: 'old', title: 'Old', tags: ['legacy'], content: 'Preserved' }));
+    const file = path.join(root, original.wikiPath!), before = fs.readFileSync(file);
+    const { client, calls } = makeMockClient([validOutput]);
+    const result = await new HydrationService(client, 'test-model', library).hydrate({ rawContent: 'Short source', source: { type: 'inline' }, collectionId: 'tech' });
+    const stored = library.putNew(result);
+    expect(calls).toHaveLength(1);
+    expect(stored.pithTags).toEqual({ format: 'pith-tags-v1', legacy: [], manual: [], suggested: ['t1'], rejected: [] });
+    expect(new LibraryService(root, { persist: false }).get(stored.id)?.pithTags).toEqual(stored.pithTags);
+    expect(fs.readFileSync(file)).toEqual(before);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});

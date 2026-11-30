@@ -1,3 +1,5 @@
+> Historical CLI documentation: the current branch has retired the terminal UI. See [current source setup](install.zh-CN.md) and [refactor progress](refactor-progress.md). Existing installed releases and user data are unchanged.
+
 # 使用手册
 
 > English version → [usage.md](./usage.md)
@@ -19,7 +21,7 @@
 
 ## 初始化 init
 
-一次性建好 `~/.pith-wiki/`：建目录、写最小化 `.env`、可选写 `config.json`、`chmod 600`。
+一次性建好 `~/.pith-wiki/`：建目录、原子写入含模型配置与凭据的 `config.json`，权限为 0600。
 **装完跑一遍**。
 
 交互式（默认；stdin 是 TTY 时）：
@@ -43,20 +45,23 @@ flag 列表：
 
 | Flag | 作用 |
 |---|---|
-| `--force` | 覆盖已存在的 `.env` / `config.json`（各自备份到 `*.pre-init.bak`） |
+| `--force` | 在保留完整恢复副本后重新初始化 `config.json` |
 | `--provider <id>` | 跳过 provider 选单。可选：`deepseek`、`openai`、`openrouter`、`qwen`、`kimi` |
-| `--api-key <key>` | 把 API key 直接写进 `.env` 的 `<PROVIDER>_API_KEY=` 那行 |
+| `--api-key <key>` | 把 API key 写入 `config.json` 中所选 provider 的 `apiKey` 字段 |
 | `--watch-dir <path>` | 设自动监听目录（同时加进 `additionalReadPaths`）。`~/` 自动展开 |
 | `--no-initial-scan` | 配 `--watch-dir` 时：首次启动 REPL 不扫描存量文件 |
 | `--no-prompt` | 即使在 TTY 上也跳过交互问答，用默认 + 你传的 flag |
 
 行为：
 
-- **幂等**：`.env` / `config.json` 已存在时默认拒绝（exit 1）。
-- **`--force`**：先备份到 `*.pre-init.bak` 再覆盖。
-- **最小化 `.env`**：只一行 `<PROVIDER>_API_KEY=<value>` + 一行注释。
-- **按需写 `config.json`**：只在选了非默认 provider 或设了 watch 目录时写。默认场景
-  （`deepseek`、无 watch）→ 完全不写 `config.json`，全靠代码默认。
+- **幂等**：已有 `config.json` 默认不覆盖。
+- **`--force`**：先按内容哈希保存完整旧文件，再原子替换为新的最小配置。恢复副本位于实际配置文件旁的 `config.json.history/<sha256>.json`，权限为 0600；连续初始化不会覆盖先前的备份。损坏或未知格式版本需先人工检查，不会当作空配置覆盖。
+- **单一配置文件**：始终写入 `config.json`，密钥和 provider 一起保存，不生成 `.env`。
+- **自定义路径**：`PITH_WIKI_CONFIG_PATH` 对初始化、核心加载和桌面设置均生效。
+
+恢复配置时先退出应用及 CLI，保留当前文件，核对所需恢复副本后将其复制回实际配置路径；恢复文件含凭据，不应提交到 Git 或发送给他人。此次初始化不移动或清理 Wiki、原文和会话文件。
+
+桌面设置中的 SOUL / REVIEW 文档同样保留原始字节恢复副本，位置为实际文件旁的 `<文件名>.history/<sha256>.md`。显式清空会先备份再移除该覆盖；读取失败或外部修改冲突时不会覆盖原文件。恢复时先退出应用，核对副本后复制回界面显示的路径。SOUL 设置了自定义路径时，编辑和运行时使用同一份文件，项目级叠加文件保持独立。
 
 5 家支持的 provider 详见下方 [多 provider 切换](#多-provider-切换)。
 
@@ -346,3 +351,9 @@ agent loop 卡死，缺后者 `wiki_ingest` / `/digest` 失败。
 | `--root <dir>` | 覆盖 wikiRoot |
 | `--read-path <dir>` | 添加额外只读目录（可重复，详见 [docs/config.zh-CN.md](config.zh-CN.md#额外可读目录)） |
 | `--provider <name>` | 临时切 provider（不写持久 config） |
+
+### 聊天模型与 Wiki 模型
+
+`activeProvider` 选择聊天模型，`hydrationProvider` 可独立指定整理 Wiki 的 API provider。后台队列、对话内入库和会话整理都使用这套 Wiki 配置。未指定或设为空串时，API 聊天沿用当前模型；聊天使用委托 CLI 时选择配置中的第一个 API provider。旧单 provider 配置保持原行为。
+
+显式指定的 Wiki provider 不存在、类型不支持或缺少密钥时，生成会报错，不会借用聊天密钥或换成另一个模型。本地阅读、检索和对话工具对已有 Wiki 来源的复用不需要初始化 Wiki 模型。CLI `ingest` 和 `queue run` 仍在执行前检查 Wiki API 配置。模型修复或切换不会自动重新生成旧 Wiki。

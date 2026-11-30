@@ -36,7 +36,7 @@ export function readScheduleState(filePath: string): ScheduleState {
   } catch (err) {
     throw new Error(`failed to read schedule state at ${filePath}: ${(err as Error).message}`);
   }
-  if (!raw.trim()) return emptyScheduleState();
+  if (!raw.trim()) throw new Error(`schedule state file is empty (${filePath})`);
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);

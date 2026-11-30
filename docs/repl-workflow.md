@@ -1,3 +1,5 @@
+> Historical CLI documentation: the current branch has retired the terminal UI. See [current source setup](install.zh-CN.md) and [refactor progress](refactor-progress.md). Existing installed releases and user data are unchanged.
+
 # REPL workflow
 
 > 中文版 → [repl-workflow.zh-CN.md](./repl-workflow.zh-CN.md)
@@ -42,10 +44,10 @@ pith-wiki --no-auto-queue
 pith-wiki queue run
 ```
 
+All mutations through the new QueueStore hold a short `state.json.write-lock` across read, modify and publication, preventing external enqueue operations from overwriting worker updates. Contention waits at most two seconds, then fails explicitly; mutation callbacks cannot nest writes. A lock is reclaimed only after its owning process has exited, never because a live writer exceeded a lease time. Inspect malformed locks rather than deleting an active owner’s lock. This coordinates local filesystem writers using this QueueStore; older programs, direct file edits and network-shared queues are not covered.
+
 **Crash recovery**: if the worker dies hard (kill -9 / power loss), any
-`running` jobs left in `state.json` are automatically reset to `pending` on the
-next `queue run`, with `attempts` preserved. If the lock file's pid no longer
-exists, the lock is automatically taken over.
+`running` file jobs are checked for an existing Wiki before any execution. A uniquely identified Wiki is reused; otherwise the job enters `needs_attention` without another model call. Failure and attempt counts are preserved. Uncertain scheduled runs also remain stopped. Review the files, session and logs in the desktop dashboard before choosing a confirmed retry or ending the task. `queue add --force` and ordinary `queue retry` only retry failed file jobs; they cannot bypass review or reset completed work. If the lock file's pid no longer exists, the lock is automatically taken over.
 
 ---
 
@@ -159,8 +161,8 @@ pith-wiki
                                                    # Worker counts tick along at the bottom
 › /digest                         # Distill today's chat back into the wiki
 
-# 3. Quit the REPL (the worker stops; in-flight hydrate is picked up next start
-#    via crash-recovery)
+# 3. Quit the REPL (the worker stops; interrupted tasks follow the review
+#    and recovery rules above)
 › /exit
 
 # 4. Retro: today's full chat lives as markdown in output/transcripts/

@@ -12,6 +12,7 @@ import {
   SkillExistsError,
 } from '../src/skills/install.js';
 import type { Config } from '../src/config.js';
+import { buildSkillRegistry } from '../src/skills/index.js';
 
 let tmp: string;
 let skillsRoot: string;
@@ -83,6 +84,44 @@ describe('installSkillFromSource — 本地源', () => {
 });
 
 describe('removeSkillByName', () => {
+  it('removes the discovered winner when folder names differ from declared names', async () => {
+    const source = srcSkill('declared-name');
+    const first = path.join(skillsRoot, 'a-package');
+    const last = path.join(skillsRoot, 'z-package');
+    fs.cpSync(source, first, { recursive: true });
+    fs.cpSync(source, last, { recursive: true });
+    const original = fs.readFileSync(path.join(first, 'SKILL.md'));
+    expect((await buildSkillRegistry(cfg())).get('declared-name')?.dir).toBe(last);
+    expect(removeSkillByName('declared-name', cfg())?.dir).toBe(last);
+    expect(fs.readFileSync(path.join(first, 'SKILL.md'))).toEqual(original);
+    expect((await buildSkillRegistry(cfg())).get('declared-name')?.dir).toBe(first);
+  });
+
+  it('removes the same winning version as discovery and preserves the lower-priority copy', async () => {
+    const source = srcSkill('overlap');
+    const base = installSkillFromSource(source, cfg());
+    const baseBytes = fs.readFileSync(path.join(base.dest, 'SKILL.md'));
+    const project = path.join(tmp, 'project-skills');
+    const projectConfig = { ...cfg(), skillDirs: [project] };
+    const preferred = installSkillFromSource(source, projectConfig);
+    const combined = { ...cfg(), skillDirs: [skillsRoot, project] };
+    expect((await buildSkillRegistry(combined)).get('overlap')?.dir).toBe(preferred.dest);
+    expect(removeSkillByName('overlap', combined)?.dir).toBe(preferred.dest);
+    expect(fs.readFileSync(path.join(base.dest, 'SKILL.md'))).toEqual(baseBytes);
+    expect((await buildSkillRegistry(combined)).get('overlap')?.dir).toBe(base.dest);
+    expect(combined.skillDirs).toEqual([skillsRoot, project]);
+  });
+
+  it('does not confuse an invalid higher-priority folder with the active skill', async () => {
+    const installed = installSkillFromSource(srcSkill('valid'), cfg());
+    const brokenRoot = path.join(tmp, 'broken'), broken = path.join(brokenRoot, 'valid');
+    fs.mkdirSync(broken, { recursive: true }); fs.writeFileSync(path.join(broken, 'SKILL.md'), 'invalid');
+    const combined = { ...cfg(), skillDirs: [skillsRoot, brokenRoot] };
+    expect((await buildSkillRegistry(combined)).get('valid')?.dir).toBe(installed.dest);
+    expect(removeSkillByName('valid', combined)?.dir).toBe(installed.dest);
+    expect(fs.readFileSync(path.join(broken, 'SKILL.md'), 'utf8')).toBe('invalid');
+  });
+
   it('删掉已安装 skill 目录', () => {
     installSkillFromSource(srcSkill('eps'), cfg());
     const r = removeSkillByName('eps', cfg());

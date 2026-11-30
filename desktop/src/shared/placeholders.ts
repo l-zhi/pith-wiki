@@ -18,10 +18,10 @@
 
 const DATE_TOKEN = /yyyy|yy|mm|dd|m|d/g; // 注意顺序：长 token 在前，正则交替左优先
 
-function formatDate(fmt: string, d: Date): string {
-  const Y = d.getFullYear();
-  const M = d.getMonth() + 1;
-  const D = d.getDate();
+function formatDate(fmt: string, d: Date, utc: boolean): string {
+  const Y = utc ? d.getUTCFullYear() : d.getFullYear();
+  const M = (utc ? d.getUTCMonth() : d.getMonth()) + 1;
+  const D = utc ? d.getUTCDate() : d.getDate();
   return fmt.replace(DATE_TOKEN, (t) => {
     switch (t) {
       case 'yyyy':
@@ -42,12 +42,19 @@ function formatDate(fmt: string, d: Date): string {
   });
 }
 
-function applyOffset(base: Date, off: string): Date {
+function applyOffset(base: Date, off: string, utc: boolean): Date {
   const m = /^([+-]\d+)([dwmy]?)$/.exec(off);
   if (!m) return base;
   const n = parseInt(m[1], 10);
   const unit = m[2] || 'd';
   const d = new Date(base.getTime());
+  if (utc) {
+    if (unit === 'd') d.setUTCDate(d.getUTCDate() + n);
+    else if (unit === 'w') d.setUTCDate(d.getUTCDate() + n * 7);
+    else if (unit === 'm') d.setUTCMonth(d.getUTCMonth() + n);
+    else if (unit === 'y') d.setUTCFullYear(d.getUTCFullYear() + n);
+    return d;
+  }
   if (unit === 'd') d.setDate(d.getDate() + n);
   else if (unit === 'w') d.setDate(d.getDate() + n * 7);
   else if (unit === 'm') d.setMonth(d.getMonth() + n);
@@ -56,7 +63,14 @@ function applyOffset(base: Date, off: string): Date {
 }
 
 /** 把 text 里的日期占位符按 base 解析；非日期 / 解析失败的 `${...}` 原样保留。 */
-export function resolveDatePlaceholders(text: string, base: Date): string {
+export function resolveDatePlaceholders(text: string, base: Date, timeZone?: string): string {
+  const utc = timeZone !== undefined;
+  if (utc) {
+    const parts = new Intl.DateTimeFormat('en', { timeZone, year: 'numeric', month: 'numeric', day: 'numeric' }).formatToParts(base);
+    const value = (type: string) => Number(parts.find(part => part.type === type)!.value);
+    // Civil-date arithmetic avoids the host zone and 23/25-hour DST days.
+    base = new Date(Date.UTC(value('year'), value('month') - 1, value('day')));
+  }
   return text.replace(/\$\{([^}]*)\}/g, (whole, inner: string) => {
     const trimmed = inner.trim();
     // 尾部可选偏移（前面必须有空格，以免和格式里的内部 `-` 混淆）
@@ -64,8 +78,8 @@ export function resolveDatePlaceholders(text: string, base: Date): string {
     const fmt = offMatch ? trimmed.slice(0, offMatch.index).trim() : trimmed;
     // 只有含年 token 才当日期占位符，避免误伤任意 ${...}
     if (!/(yyyy|yy)/.test(fmt)) return whole;
-    const d = offMatch ? applyOffset(base, offMatch[1]) : base;
-    return formatDate(fmt, d);
+    const d = offMatch ? applyOffset(base, offMatch[1], utc) : base;
+    return formatDate(fmt, d, utc);
   });
 }
 

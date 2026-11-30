@@ -1,47 +1,40 @@
+import { TagStateSchema } from './tags.js';
 import fs from 'node:fs';
 import path from 'node:path';
-import matter from 'gray-matter';
-import { Entry, EntrySchema } from './types.js';
+import { parseFrontmatter, stringifyFrontmatter } from '../frontmatter.js';
+import { createHash } from 'node:crypto';
+import { projectSourceLocation, readSourceLocations } from './sourceLocations.js';
+import { Entry, EntrySchema, isValidSubpath, WikiVersionParentSchema } from './types.js';
+import { realPathClimbing } from '../tools/safety.js';
+import { projectSourceAccess, isPrivateSourcePath, SourceAccessDeniedError, type SourceAccessInput, type SourceReference } from './sourceAccess.js';
 
 export interface LinkIndexEntry {
   forward: string[];
   backward: string[];
 }
 
-/**
- * 持久化索引文件 schema。落在 `<wikiRoot>/index.json`。
- *
- * 设计意图：冷启动免去对每条 entry 的 `readFileSync + matter.parse`，
- * 大库下省 50-100ms。
- *
- * 新鲜度检查：保存时记下每个 collection **子树最深目录 mtime**（见
- * `collectionMtimes`），启动时只重算这一个聚合值比对。目录 mtime 在其直接子项
- * 增删/改名时变化，逐层取 max 就能捕捉子树**任意深度**的条目增删——这正是早期
- * "只看顶层 collection 目录 mtime" 的盲区：深层子目录（如
- * `工作/opensic/.../道言真经·第三部/`）新增文件只 bump 叶子目录，顶层 mtime 不动，
- * 旧索引会被当成 fresh，新条目永远进不了索引、对检索隐身。
- *
- * 仍抓不了"原地编辑现有 .md 内容但目录 mtime 不变"——这种留给 watcher 走
- * enqueue → put 链路，或用户手动删 index.json 强制 rebuild。
- *
- * 不需要非常实时——`put`/`delete` 后用一个 5s 防抖 timer 异步刷盘；进程退出
- * 前没刷完也无所谓，下次启动 scanAll 会得到正确状态。
+/** A read-only inspection report, not another source of persisted library state. */
+export interface LibraryInspection {
+  files: { path: string; bytes: number; sha256: string; kind: 'wiki' | 'sidecar'; id?: string }[];
+  issues: { path: string; code: 'unreadable' | 'invalid' | 'duplicate-id' | 'symlink'; message: string }[];
+  excludedDirectories: string[];
+}
+
+/** Rebuildable cache only. File metadata detects in-place edits without hydration.
+ * Version 3 retains every physical Wiki, including duplicate legacy IDs.
  */
-const INDEX_FILE_VERSION = 2 as const;
+const INDEX_FILE_VERSION = 3 as const;
 interface IndexFileShape {
   version: typeof INDEX_FILE_VERSION;
   savedAt: string;
-  /**
-   * 保存时各 collection 子树的最深目录 mtime（ms，含 collection 根目录本身）。
-   * 启动时重算并逐 collection 比对：当前值 > 存档值 → 子树有增删 → 作废重建。
-   * key 集合还兼做 collection 增删检测（集合不一致直接作废）。
-   */
-  collectionMtimes: Record<string, number>;
-  /** 所有条目的完整 Entry。读回时直接重建 entryCache。 */
+  collectionFingerprints: Record<string, string>;
   entries: Entry[];
 }
 
 export interface LibraryServiceOptions {
+  /** Fresh, confirmed restrictions only. Omitted for physical inspection/recovery.
+   * Must not derive denial from a disconnected or expired connection. */
+  sourceAccess?: () => SourceAccessInput;
   /** 关掉持久化（测试用 / 极少数场景）。默认 true。 */
   persist?: boolean;
   /** 调度 → 实际写入之间的延迟（ms）。默认 5000。 */
@@ -56,7 +49,7 @@ export interface LibraryServiceOptions {
    * 抛错被静默跳过"顺手挡住，但那是意外不是设计：一旦命名改动或补了合法 frontmatter
    * 就会破防。在这里显式传入 transcriptsDir 把"意外不扫"变成"有意不扫"。
    *
-   * 同时也从 collectionTreeMtime 里排除——否则每回合写 transcript 都会 bump 子目录
+   * 同时也从文件指纹计算里排除——否则每回合写 transcript 都会 bump 子目录
    * mtime，反复作废 index.json cache。
    *
    * 路径在构造时统一 path.resolve 归一化；既支持顶层目录（user 把 outputDir 设成
@@ -76,9 +69,9 @@ export interface LibraryServiceOptions {
 
 export class LibraryService {
   private indexCache: Map<string, LinkIndexEntry> | null = null;
-  private entryCache: Map<string, Entry> | null = null;
-  /** 上次建/载索引时各 collection 子树 mtime 快照，供 refreshIfStale 运行时比对。 */
-  private loadedMtimes: Record<string, number> | null = null;
+  private entryCache: Entry[] | null = null;
+  /** 上次建/载索引时各 collection 文件指纹快照，供 refreshIfStale 运行时比对。 */
+  private loadedFingerprints: Record<string, string> | null = null;
 
   private readonly persistEnabled: boolean;
   private readonly persistDelayMs: number;
@@ -86,20 +79,34 @@ export class LibraryService {
   private readonly ignoredDirs: Set<string>;
   /** 解析失败通知（缺省 no-op）。见 LibraryServiceOptions.onWarn。 */
   private readonly onWarn: (msg: string) => void;
+  private scanWarnings = new Map<string, string>();
 
   private persistTimer: NodeJS.Timeout | null = null;
+  private readonly sourceAccess?: () => SourceAccessInput;
 
   constructor(
     private readonly wikiRoot: string,
     options: LibraryServiceOptions = {},
   ) {
+    this.sourceAccess = options.sourceAccess;
     this.persistEnabled = options.persist ?? true;
     this.persistDelayMs = options.persistDelayMs ?? 5000;
     this.ignoredDirs = new Set((options.ignoredDirs ?? []).map((p) => path.resolve(p)));
+    // Config paths can use different system aliases (/var vs /private/var).
+    // Normalize exclusions once, including not-yet-created transcript directories.
+    if (this.ignoredDirs.size) {
+      const canonicalRoot = realPathClimbing(path.resolve(this.wikiRoot));
+      for (const ignored of [...this.ignoredDirs]) {
+        const canonical = realPathClimbing(ignored), relative = path.relative(canonicalRoot, canonical);
+        this.ignoredDirs.add(canonical);
+        if (relative === '' || relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative))
+          this.ignoredDirs.add(path.resolve(this.wikiRoot, relative));
+      }
+    }
     this.onWarn = options.onWarn ?? (() => {});
   }
 
-  /** 该目录（连同子树）是否被显式排除在扫描 / mtime 计算之外。 */
+  /** 该目录（连同子树）是否被显式排除在扫描 / 文件指纹计算之外。 */
   private isIgnoredDir(abs: string): boolean {
     return this.ignoredDirs.size > 0 && this.ignoredDirs.has(path.resolve(abs));
   }
@@ -107,6 +114,72 @@ export class LibraryService {
   /** wikiRoot 绝对路径。给需要计算 cache / sidecar 路径的子系统用。 */
   getWikiRoot(): string {
     return this.wikiRoot;
+  }
+
+  /** A new document must be visible to the same scanner that will read it later. */
+  acceptsWikiPath(wikiPath: string): boolean {
+    return typeof wikiPath === 'string' && wikiPath.endsWith('.md') && this.acceptsFilePath(wikiPath);
+  }
+
+  /** Shared path policy for physical outputs; does not add them to the Wiki index. */
+  acceptsFilePath(wikiPath: string): boolean {
+    if (typeof wikiPath !== 'string' || !isValidSubpath(wikiPath)) return false;
+    const parts = wikiPath.split('/');
+    if (parts.length < 2 || this.isIgnoredDir(this.wikiRoot)) return false;
+    return parts.slice(0, -1).every((_, i) => !this.isIgnoredDir(path.join(this.wikiRoot, ...parts.slice(0, i + 1))));
+  }
+
+  /** Inventory physical files without rebuilding the index, starting timers or writing metadata.
+   * Invalid and duplicate entries remain in the manifest; source sidecars are preserved too.
+   */
+  inspect(): LibraryInspection {
+    const report: LibraryInspection = { files: [], issues: [], excludedDirectories: [] };
+    const ids = new Map<string, string>();
+    const relative = (file: string) => path.relative(this.wikiRoot, file).split(path.sep).join('/');
+    const walk = (dir: string): void => {
+      if (this.isIgnoredDir(dir)) { report.excludedDirectories.push(relative(dir)); return; }
+      let children: fs.Dirent[];
+      try { children = fs.readdirSync(dir, { withFileTypes: true }); }
+      catch (error) {
+        report.issues.push({ path: relative(dir), code: 'unreadable', message: String(error) });
+        return;
+      }
+      for (const child of children.sort((a, b) => a.name.localeCompare(b.name))) {
+        const file = path.join(dir, child.name);
+        const rel = relative(file);
+        if (child.isSymbolicLink()) {
+          report.issues.push({ path: rel, code: 'symlink', message: 'Not followed; inspect the target separately.' });
+        } else if (child.isDirectory()) {
+          if (child.name.startsWith('.') && child.name !== '.cache') report.excludedDirectories.push(rel);
+          else walk(file);
+        } else if (child.isFile() && child.name.endsWith('.md')) {
+          try {
+            const raw = fs.readFileSync(file);
+            const parts = rel.split('/');
+            const item: LibraryInspection['files'][number] = {
+              path: rel, bytes: raw.length, sha256: createHash('sha256').update(raw).digest('hex'),
+              kind: parts.includes('.cache') ? 'sidecar' : 'wiki',
+            };
+            report.files.push(item);
+            if (item.kind === 'sidecar') continue;
+            try {
+              if (parts.length < 2) throw new Error('Wiki file is outside a collection directory.');
+              const entry = this.readFile(file, parts[0], parts.slice(1, -1).join('/') || undefined, raw.toString('utf8'));
+              item.id = entry.id;
+              const prior = ids.get(entry.id);
+              if (prior) report.issues.push({ path: rel, code: 'duplicate-id', message: `ID ${entry.id} also occurs in ${prior}` });
+              else ids.set(entry.id, rel);
+            } catch (error) {
+              report.issues.push({ path: rel, code: 'invalid', message: firstIssue(error) });
+            }
+          } catch (error) {
+            report.issues.push({ path: rel, code: 'unreadable', message: String(error) });
+          }
+        }
+      }
+    };
+    walk(this.wikiRoot);
+    return report;
   }
 
   private collectionDir(collection: string): string {
@@ -136,21 +209,162 @@ export class LibraryService {
 
   list(collection?: string): Entry[] {
     this.ensureIndex();
-    const all = Array.from(this.entryCache!.values());
-    return collection ? all.filter((e) => e.collection === collection) : all;
+    const restricted = this.readRestrictions();
+    const all = this.entryCache!.filter(e => !e.wikiPath || !restricted?.wikiPaths.has(e.wikiPath));
+    return this.projectSources(collection ? all.filter((e) => e.collection === collection) : all);
   }
 
-  get(id: string, collection?: string): Entry | null {
+  private readRestrictions() {
+    if (!this.sourceAccess) return undefined;
     this.ensureIndex();
-    if (collection) {
-      // collection 限定查找：先用 cache 拿到该 id 的 entry（如存在），借它的 subpath
-      // 拼出真实路径；不在 cache 里的 id 不可能落盘。
-      const cached = this.entryCache!.get(id);
-      if (!cached || cached.collection !== collection) return null;
-      const file = this.filePath(id, collection, cached.subpath);
-      return fs.existsSync(file) ? this.readFile(file, collection, cached.subpath) : null;
+    return projectSourceAccess(this.wikiRoot, this.entryCache!, this.sourceAccess());
+  }
+
+  /** Guard raw Wiki/source/cache reads too. Index files contain the complete
+   * physical inventory, so they cannot be served while any source is restricted.
+   * This is not a sandbox check; callers must retain their path confinement. */
+  assertReadablePath(file: string): void {
+    const restricted = this.readRestrictions();
+    if (!restricted?.files.size) return;
+    const resolved = realPathClimbing(path.resolve(file));
+    if (restricted.files.has(resolved) || isPrivateSourcePath(resolved, restricted.privatePaths))
+      throw new SourceAccessDeniedError();
+  }
+
+  assertReadableSource(source: Entry['source']): void {
+    if (!this.sourceAccess) return;
+    for (const file of [source.type === 'file' ? source.value : undefined, source.cachePath, source.original?.cachePath])
+      if (file) this.assertReadablePath(file);
+  }
+
+  assertReadableEntry(entry: Pick<Entry, 'source' | 'wikiPath' | 'versionOf' | 'sourceSessionId'>): void {
+    this.assertReadableSource(entry.source);
+    if (entry.wikiPath) this.assertReadablePath(path.join(this.wikiRoot, entry.wikiPath));
+    if (entry.versionOf) this.assertReadablePath(path.join(this.wikiRoot, entry.versionOf.wikiPath));
+    if (entry.sourceSessionId) this.assertReadableReferences(() => [{ sessionId: entry.sourceSessionId }]);
+  }
+
+  /** Revalidate previously captured model link candidates against current access.
+   * Keep in-memory candidates supported; physical identity wins when available. */
+  readableEntries(entries: readonly Entry[]): Entry[] {
+    const restricted = this.readRestrictions();
+    if (!restricted?.files.size) return [...entries];
+    return entries.filter(entry => !(entry.sourceSessionId && (restricted.sessionIds.has(entry.sourceSessionId) ||
+      restricted.knownSessionIds && !restricted.knownSessionIds.has(entry.sourceSessionId))) && ![
+      entry.wikiPath ? path.join(this.wikiRoot, entry.wikiPath) : undefined,
+      entry.versionOf ? path.join(this.wikiRoot, entry.versionOf.wikiPath) : undefined,
+      entry.source.type === 'file' ? entry.source.value : undefined,
+      entry.source.cachePath, entry.source.original?.cachePath,
+    ].some(file => {
+      if (!file) return false;
+      const resolved = realPathClimbing(path.resolve(file));
+      return restricted.files.has(resolved) || isPrivateSourcePath(resolved, restricted.privatePaths);
+    }));
+  }
+
+  /** Resolve historical references against the full physical inventory, not the
+   * filtered list. Extract lazily: ordinary libraries need not scan chat bodies. */
+  assertReadableReferences(references: () => Iterable<SourceReference>): void {
+    const restricted = this.readRestrictions();
+    if (!restricted?.files.size) return;
+    for (const ref of references()) {
+      const file = ref.path ?? (ref.wikiPath ? path.join(this.wikiRoot, ref.wikiPath) : undefined);
+      if (file) {
+        const resolved = realPathClimbing(path.resolve(file));
+        if (restricted.files.has(resolved) || isPrivateSourcePath(resolved, restricted.privatePaths)) throw new SourceAccessDeniedError();
+      }
+      if (ref.sourceJobId && restricted.jobIds.has(ref.sourceJobId)) throw new SourceAccessDeniedError();
+      if (ref.sessionId && (restricted.sessionIds.has(ref.sessionId) ||
+          restricted.knownSessionIds && !restricted.knownSessionIds.has(ref.sessionId))) throw new SourceAccessDeniedError();
+      // A precise physical path must not be replaced with an ambiguous slug.
+      if (!ref.wikiPath && ref.id && this.entryCache!.some(entry => entry.id === ref.id &&
+          (!ref.collection || entry.collection === ref.collection) && entry.wikiPath && restricted.wikiPaths.has(entry.wikiPath)))
+        throw new SourceAccessDeniedError();
     }
-    return this.entryCache!.get(id) ?? null;
+  }
+
+  private projectSources(entries: Entry[], strict = false): Entry[] {
+    if (!entries.length) return entries;
+    try {
+      const { data } = readSourceLocations(this.wikiRoot);
+      return entries.map(entry => projectSourceLocation(entry, data));
+    } catch (error) {
+      if (strict) throw error; // A broken mapping must never authorize regeneration.
+      this.onWarn(`source locations unavailable: ${(error as Error).message}`);
+      return entries; // Existing Wiki remains readable even if position metadata is damaged.
+    }
+  }
+
+  /** Find an existing result across collections, including entries hidden by legacy duplicate IDs.
+   * Reading/registering a source must never serialize its existing Wiki again.
+   */
+  findBySource(source: Entry['source']): Entry | null {
+    return this.findAllBySource(source)[0] ?? null;
+  }
+
+  /** Physical candidates for recovery; multiple versions must not be silently conflated. */
+  findAllBySource(source: Entry['source']): Entry[] {
+    if (!source?.value || !['file', 'url'].includes(source.type)) return [];
+    return this.createSourceLookup()(source);
+  }
+
+  /** One physical snapshot for a batch of queue receipts. Do not cache across requests:
+   * recovery must still see external edits and both old and relocated source paths. */
+  createSourceLookup(): (source: Entry['source']) => Entry[] {
+    const key = (type: string, value: string): string => {
+      if (type !== 'file') return JSON.stringify([type, value]);
+      const absolute = path.resolve(value);
+      let canonical: string;
+      try { canonical = fs.realpathSync(absolute); } catch {
+        // Promised/evicted sources have no inode. Preserve their identity across
+        // an explicitly selected parent alias without requiring a cloud download.
+        try { canonical = path.join(fs.realpathSync(path.dirname(absolute)), path.basename(absolute)); }
+        catch { canonical = absolute; }
+      }
+      return JSON.stringify([type, canonical]);
+    };
+    const originals = this.scanAll();
+    const bySource = new Map<string, Entry[]>();
+    this.projectSources(originals, true).forEach((entry, index) => {
+      if (!entry.source.value || !['file', 'url'].includes(entry.source.type)) return;
+      const keys = new Set([key(entry.source.type, entry.source.value)]);
+      if (originals[index].source.value) keys.add(key(entry.source.type, originals[index].source.value!));
+      for (const identity of keys) {
+        const matches = bySource.get(identity) ?? [];
+        matches.push(entry); bySource.set(identity, matches);
+      }
+    });
+    return source => source?.value ? [...(bySource.get(key(source.type, source.value)) ?? [])] : [];
+  }
+
+  /** Generated content is append-only. Explicit document editing remains a separate operation.
+   * Check disk too: an unparseable legacy file must not be overwritten by a generated ID.
+   */
+  putNew(entry: Entry): Entry {
+    const validated = EntrySchema.parse(entry);
+    this.assertReadableEntry(validated);
+    const occupied = new Set(this.scanAll().map(e => e.id));
+    let id = validated.id;
+    let suffix = 2;
+    while (occupied.has(id) || pathExists(this.filePath(id, validated.collection, validated.subpath))) {
+      id = `${validated.id}-${suffix++}`;
+    }
+    return this.put({ ...validated, id });
+  }
+
+  /** Old slug links resolve only when unique. The physical path disambiguates legacy duplicates. */
+  get(id: string, collection?: string, wikiPath?: string): Entry | null {
+    this.ensureIndex();
+    const matches = this.entryCache!.filter(e => e.id === id &&
+      (collection === undefined || e.collection === collection) &&
+      (wikiPath === undefined || e.wikiPath === wikiPath));
+    if (matches.length > 1) {
+      this.onWarn(`ambiguous Wiki ID ${id}; select a file by its collection and Wiki path`);
+      return null;
+    }
+    const match = matches[0];
+    if (match?.wikiPath && this.readRestrictions()?.wikiPaths.has(match.wikiPath)) return null;
+    return match ? this.projectSources([match])[0] : null;
   }
 
   put(entry: Entry): Entry {
@@ -158,18 +372,26 @@ export class LibraryService {
     // 旧 entry 可能在不同 subpath 下：put 之前先确保 entryCache 是新鲜的，
     // 找到 prior subpath 删除老文件，避免 subpath 变更后留下幽灵 entry。
     this.ensureIndex();
-    const prior = this.entryCache!.get(validated.id);
+    const matches = this.entryCache!.filter(e => e.id === validated.id);
+    if (matches.length > 1) throw new Error(`ambiguous Wiki ID ${validated.id}; save a separate version`);
+    const prior = matches[0];
+    // A legacy filename may differ from its frontmatter ID. Never move that file implicitly.
+    if (prior?.wikiPath && path.join(this.wikiRoot, prior.wikiPath) !==
+        this.filePath(prior.id, prior.collection, prior.subpath)) {
+      throw new Error(`legacy Wiki path differs from ID ${validated.id}; save a separate version`);
+    }
     // ingestedAt 稳定：保留显式传入 > 既有条目的值 > 首次入库置 now。再水合不刷新它。
     const stable: Entry = {
       ...validated,
+      wikiPath: path.relative(this.wikiRoot, this.filePath(validated.id, validated.collection, validated.subpath)).split(path.sep).join('/'),
       ingestedAt: validated.ingestedAt ?? prior?.ingestedAt ?? new Date().toISOString(),
     };
     const file = this.filePath(stable.id, stable.collection, stable.subpath);
     fs.mkdirSync(path.dirname(file), { recursive: true });
     const tmp = `${file}.tmp`;
-    const { content, ...rest } = stable;
+    const { content, wikiPath: _wikiPath, ...rest } = stable;
     const frontmatter = Object.fromEntries(Object.entries(rest).filter(([, v]) => v !== undefined));
-    const body = matter.stringify(content, frontmatter);
+    const body = stringifyFrontmatter(content, frontmatter);
     fs.writeFileSync(tmp, body, 'utf8');
     fs.renameSync(tmp, file);
     // 如果 entry 之前在另一个 (collection, subpath) 下，删掉那份老文件
@@ -191,9 +413,9 @@ export class LibraryService {
 
   delete(id: string, collection: string): boolean {
     this.ensureIndex();
-    const cached = this.entryCache!.get(id);
+    const cached = this.get(id, collection);
     if (!cached || cached.collection !== collection) return false;
-    const file = this.filePath(id, collection, cached.subpath);
+    const file = cached.wikiPath ? path.join(this.wikiRoot, cached.wikiPath) : this.filePath(id, collection, cached.subpath);
     if (!fs.existsSync(file)) return false;
     fs.unlinkSync(file);
     this.invalidate();
@@ -203,6 +425,14 @@ export class LibraryService {
 
   linkIndex(): Map<string, LinkIndexEntry> {
     this.ensureIndex();
+    const restricted = this.readRestrictions();
+    if (restricted?.wikiPaths.size) {
+      const deniedIds = new Set(this.entryCache!.filter(e => e.wikiPath && restricted.wikiPaths.has(e.wikiPath)).map(e => e.id));
+      return new Map([...this.indexCache!].filter(([id]) => !deniedIds.has(id)).map(([id, links]) => [id, {
+        forward: links.forward.filter(target => !deniedIds.has(target)),
+        backward: links.backward.filter(target => !deniedIds.has(target)),
+      }]));
+    }
     return this.indexCache!;
   }
 
@@ -218,7 +448,7 @@ export class LibraryService {
     if (!this.persistEnabled) return;
     if (!this.entryCache) return;
     try {
-      this.writeIndexToDisk(Array.from(this.entryCache.values()));
+      this.writeIndexToDisk(this.entryCache);
     } catch {
       // best-effort：忽略写盘失败，下次启动会 scanAll 重建
     }
@@ -232,45 +462,41 @@ export class LibraryService {
 
   private ensureIndex(forceScan = false): void {
     if (this.indexCache && this.entryCache) return;
+    const fingerprint = this.computeCollectionFingerprints();
     let entries = this.persistEnabled && !forceScan ? this.readIndexFromDisk() : null;
     const fromDisk = entries !== null;
     if (!entries) entries = this.scanAll();
 
+    const counts = new Map<string, number>();
+    for (const e of entries) counts.set(e.id, (counts.get(e.id) ?? 0) + 1);
+    const ambiguous = new Set([...counts].filter(([, n]) => n > 1).map(([id]) => id));
     const index = new Map<string, LinkIndexEntry>();
     for (const e of entries) {
-      if (!index.has(e.id)) index.set(e.id, { forward: [], backward: [] });
-      index.get(e.id)!.forward = [...e.links];
+      if (ambiguous.has(e.id)) continue;
+      index.set(e.id, { forward: e.links.filter(id => !ambiguous.has(id)), backward: [] });
     }
     for (const e of entries) {
+      if (ambiguous.has(e.id)) continue;
       for (const target of e.links) {
+        if (ambiguous.has(target)) continue;
         if (!index.has(target)) index.set(target, { forward: [], backward: [] });
         index.get(target)!.backward.push(e.id);
       }
     }
     this.indexCache = index;
-    this.entryCache = new Map(entries.map((e) => [e.id, e]));
-    // 记录此刻的 mtime 快照，作为 refreshIfStale 的运行时比对基线。
-    this.loadedMtimes = this.computeCollectionMtimes();
+    this.entryCache = entries;
+    // Keep the pre-read snapshot: a concurrent edit must invalidate, not bless stale data.
+    this.loadedFingerprints = fingerprint;
 
     // 从 scanAll 重建（说明磁盘 cache 不在或已陈旧）→ 安排持久化，让下次启动直接命中
     if (!fromDisk) this.schedulePersist();
   }
 
-  /**
-   * 运行时新鲜度检查（startup 的 mtime 比对在会话中再跑一次）。
-   *
-   * 为什么需要：ensureIndex 一旦建好内存索引就常驻不再回看磁盘，而 write_file（agent
-   * 把产物写进 <wikiRoot>/output）等**绕过 put 的直接写盘**不会让索引失效——于是新文件
-   * 在重启前都不出现（曾导致「写入 output 后点开看不到新内容」）。
-   *
-   * 实现：比对各 collection 子树最深目录 mtime 与上次载入快照（含顶层 collection 增删）。
-   * 有变化 → invalidate + 重扫，返回 true；否则只做若干次 dir stat，零文件读，返回 false。
-   * 注意：和 startup 一样抓不到「原地改现有 .md 内容但目录 mtime 不变」——那仍走 watcher / put。
-   */
+  /** Detect external additions, moves and in-place Markdown edits, without model calls. */
   refreshIfStale(): boolean {
     this.ensureIndex(); // 确保有基线（首次调用时建索引）
-    const current = this.computeCollectionMtimes();
-    const base = this.loadedMtimes ?? {};
+    const current = this.computeCollectionFingerprints();
+    const base = this.loadedFingerprints ?? {};
     const curNames = Object.keys(current);
     let changed = curNames.length !== Object.keys(base).length;
     if (!changed) {
@@ -283,22 +509,11 @@ export class LibraryService {
     }
     if (!changed) return false;
     this.invalidate();
-    this.ensureIndex(); // 重扫 + 重设 loadedMtimes
+    this.ensureIndex(); // 重扫 + 重设 loadedFingerprints
     return true;
   }
 
-  /**
-   * 尝试从 `<wikiRoot>/index.json` 加载快照。
-   *
-   * 拒绝（返回 null）的情况：
-   *   1. 文件不存在 / 解析失败 / version 不匹配 / 缺 collectionMtimes
-   *   2. collection 集合变化（顶层新增/删除 collection 目录）
-   *   3. 任一 collection 的子树最深目录 mtime > 存档值
-   *      （目录 mtime 在其直接子项增删/改名时 bump，逐层取 max 抓到任意深度的条目增删）
-   *
-   * 注意：不会抓"在原地编辑现有 .md 内容但目录 mtime 不变"的情况。这种场景留给
-   * watcher 走正常 enqueue → put 链路，或者用户手动删除 index.json 强制 rebuild。
-   */
+  /** Reject obsolete schemas or any changed collection fingerprint. */
   private readIndexFromDisk(): Entry[] | null {
     const file = this.indexFilePath();
     if (!fs.existsSync(file)) return null;
@@ -310,8 +525,8 @@ export class LibraryService {
       if (
         obj?.version !== INDEX_FILE_VERSION ||
         !Array.isArray(obj.entries) ||
-        typeof obj.collectionMtimes !== 'object' ||
-        obj.collectionMtimes === null
+        typeof obj.collectionFingerprints !== 'object' ||
+        obj.collectionFingerprints === null
       ) {
         return null;
       }
@@ -320,20 +535,24 @@ export class LibraryService {
       return null;
     }
 
-    // 子树最深 mtime 比对：捕捉任意深度的条目增删（含顶层 collection 增删）。
-    const stored = parsed.collectionMtimes;
-    const current = this.computeCollectionMtimes();
+    // Compare the complete fingerprint, including in-place file changes.
+    const stored = parsed.collectionFingerprints;
+    const current = this.computeCollectionFingerprints();
     const storedNames = Object.keys(stored);
     const currentNames = Object.keys(current);
     if (storedNames.length !== currentNames.length) return null; // collection 增/删
     for (const name of currentNames) {
       if (!(name in stored)) return null; // 新 collection（同时有增有删时也能抓到）
-      if (current[name] > stored[name]) return null; // 子树有增删
+      if (current[name] !== stored[name]) return null; // 子树有增删
     }
 
     // schema 兼容性兜底：用 Zod 把每条 entry 校验一遍。任何一条不合法 → 整份作废重建。
     try {
-      return parsed.entries.map((e) => EntrySchema.parse(e));
+      return parsed.entries.map((e) => {
+        const entry = EntrySchema.parse(e);
+        if (!entry.wikiPath) throw new Error('cache lacks physical Wiki path');
+        return entry;
+      });
     } catch {
       return null;
     }
@@ -347,7 +566,7 @@ export class LibraryService {
       this.persistTimer = null;
       try {
         if (!this.entryCache) return;
-        this.writeIndexToDisk(Array.from(this.entryCache.values()));
+        this.writeIndexToDisk(this.entryCache);
       } catch {
         // best-effort
       }
@@ -364,68 +583,48 @@ export class LibraryService {
     const payload: IndexFileShape = {
       version: INDEX_FILE_VERSION,
       savedAt: new Date().toISOString(),
-      // 写盘当下重算（在 put/delete 已落盘后，子目录 mtime 反映的是最新状态）。
+      // Persist the snapshot associated with these entries, never a newer disk snapshot.
       // index.json 落在 wikiRoot 根、不在任何 collection 子目录里，写它不会自我失效。
-      collectionMtimes: this.computeCollectionMtimes(),
+      collectionFingerprints: this.loadedFingerprints ?? {},
       entries,
     };
     fs.writeFileSync(tmp, JSON.stringify(payload, null, 2), 'utf8');
     fs.renameSync(tmp, file);
   }
 
-  /**
-   * 各顶层 collection → 其子树最深目录 mtime（ms）的快照。
-   * 跳过 dotdir（.cache / .git / .obsidian）。wikiRoot 不存在时返回空对象。
-   */
-  private computeCollectionMtimes(): Record<string, number> {
-    const result: Record<string, number> = {};
+  /** Metadata-only fingerprint; hidden caches and transcripts do not affect Wiki freshness. */
+  private computeCollectionFingerprints(): Record<string, string> {
+    const result: Record<string, string> = Object.create(null);
     if (!fs.existsSync(this.wikiRoot)) return result;
-    let dirs: fs.Dirent[];
-    try {
-      dirs = fs.readdirSync(this.wikiRoot, { withFileTypes: true });
-    } catch {
-      return result;
-    }
-    for (const d of dirs) {
+    for (const d of fs.readdirSync(this.wikiRoot, { withFileTypes: true })) {
       if (!d.isDirectory() || d.name.startsWith('.')) continue;
-      const abs = path.join(this.wikiRoot, d.name);
-      if (this.isIgnoredDir(abs)) continue; // 顶层就是被忽略目录（如 outputDir 设成 wikiRoot 直下）
-      result[d.name] = this.collectionTreeMtime(abs);
+      const root = path.join(this.wikiRoot, d.name);
+      if (this.isIgnoredDir(root)) continue;
+      const hash = createHash('sha256');
+      const walk = (dir: string): void => {
+        let children: fs.Dirent[];
+        try { children = fs.readdirSync(dir, { withFileTypes: true }); }
+        catch { hash.update(JSON.stringify(['unreadable', path.relative(root, dir)])); return; }
+        for (const child of children.sort((a, b) => a.name.localeCompare(b.name))) {
+          if (child.name.startsWith('.')) continue;
+          const file = path.join(dir, child.name);
+          if (child.isDirectory()) {
+            if (this.isIgnoredDir(file)) continue;
+            hash.update(JSON.stringify(['dir', path.relative(root, file)]));
+            walk(file);
+          } else if (child.isFile() && child.name.endsWith('.md')) {
+            try {
+              const st = fs.lstatSync(file, { bigint: true });
+              hash.update(JSON.stringify([path.relative(root, file), st.size.toString(),
+                st.mtimeNs.toString(), st.ctimeNs.toString(), st.ino.toString()]));
+            } catch { hash.update(JSON.stringify(['missing', path.relative(root, file)])); }
+          }
+        }
+      };
+      walk(root);
+      result[d.name] = hash.digest('hex');
     }
     return result;
-  }
-
-  /**
-   * 一个 collection 子树里所有目录 mtime 的最大值（含 collectionRoot 本身，跳过 dotdir）。
-   * 目录 mtime 在其直接子项增删/改名时变化，逐层取 max 即可捕捉子树任意深度的"条目增删"。
-   * 只看目录、不 stat 文件：O(目录数) 而非 O(条目数)，保住冷启动省时的初衷。
-   * 不可读的目录被静默跳过（最坏只是漏算某个分支，下次 put/启动会自愈）。
-   */
-  private collectionTreeMtime(collectionRoot: string): number {
-    let max = 0;
-    const walk = (dir: string): void => {
-      let st: fs.Stats;
-      try {
-        st = fs.statSync(dir);
-      } catch {
-        return;
-      }
-      if (st.mtimeMs > max) max = st.mtimeMs;
-      let entries: fs.Dirent[];
-      try {
-        entries = fs.readdirSync(dir, { withFileTypes: true });
-      } catch {
-        return;
-      }
-      for (const e of entries) {
-        if (!e.isDirectory() || e.name.startsWith('.')) continue;
-        const child = path.join(dir, e.name);
-        if (this.isIgnoredDir(child)) continue; // transcriptsDir 等子树：不计入 mtime，避免频繁作废 cache
-        walk(child);
-      }
-    };
-    walk(collectionRoot);
-    return max;
   }
 
   private scanAll(): Entry[] {
@@ -442,10 +641,15 @@ export class LibraryService {
           !this.isIgnoredDir(path.join(this.wikiRoot, d.name)),
       );
     const out: Entry[] = [];
+    const warnings = new Map<string, string>();
     for (const c of collections) {
       const collectionRoot = path.join(this.wikiRoot, c.name);
-      this.scanDirRecursive(collectionRoot, collectionRoot, c.name, out);
+      this.scanDirRecursive(collectionRoot, collectionRoot, c.name, out, warnings);
     }
+    for (const [file, reason] of warnings) {
+      if (this.scanWarnings.get(file) !== reason) this.onWarn(`skipped ${file}: ${reason}`);
+    }
+    this.scanWarnings = warnings;
     return out;
   }
 
@@ -460,6 +664,7 @@ export class LibraryService {
     collectionRoot: string,
     collection: string,
     out: Entry[],
+    warnings: Map<string, string>,
   ): void {
     let entries: fs.Dirent[];
     try {
@@ -475,22 +680,27 @@ export class LibraryService {
       const abs = path.join(dirAbs, e.name);
       if (e.isDirectory()) {
         if (this.isIgnoredDir(abs)) continue; // 显式忽略：transcriptsDir 等子树不进索引
-        this.scanDirRecursive(abs, collectionRoot, collection, out);
+        this.scanDirRecursive(abs, collectionRoot, collection, out, warnings);
       } else if (e.isFile() && e.name.endsWith('.md')) {
         try {
           out.push(this.readFile(abs, collection, subpath));
         } catch (err) {
           // 跳过解析失败的文件（v0 不尝试修复），但**报出原因**——静默跳过会变成
           // 「文件在磁盘上、库里死活不出现」的幽灵问题，没有任何线索可查。
-          this.onWarn(`skipped ${abs}: ${firstIssue(err)}`);
+          warnings.set(abs, firstIssue(err));
         }
       }
     }
   }
 
-  private readFile(file: string, collection: string, subpath?: string): Entry {
-    const raw = fs.readFileSync(file, 'utf8');
-    const parsed = matter(raw);
+  private readFile(file: string, collection: string, subpath?: string, raw = fs.readFileSync(file, 'utf8')): Entry {
+    // gray-matter caches before parsing; a failed YAML parse can otherwise be
+    // returned as a seemingly valid empty result on the next scan.
+    const parsed = parseFrontmatter(raw);
+    // Older user metadata may already use this name for another purpose.
+    // An unknown value must not make an otherwise readable legacy Wiki disappear.
+    const versionParent = WikiVersionParentSchema.safeParse(parsed.data.versionOf);
+    const tagState = TagStateSchema.safeParse(parsed.data.pithTags);
     const id = (parsed.data.id as string) ?? path.basename(file, '.md');
     const updatedRaw = parsed.data.updated;
     // frontmatter 缺 updated 时（如 agent 用 write_file 直接写的产物）回退到文件 mtime，
@@ -501,16 +711,19 @@ export class LibraryService {
         : typeof updatedRaw === 'string' && updatedRaw
           ? updatedRaw
           : fs.statSync(file).mtime.toISOString();
-    // frontmatter 的 subpath 优先（明确写入的总比目录派生的可信），缺省回退到目录派生
-    const fmSubpath = parsed.data.subpath as string | undefined;
+    // Physical location wins over stale frontmatter after an external move; the file stays untouched.
     const candidate = {
       id,
-      collection: (parsed.data.collection as string) ?? collection,
-      subpath: fmSubpath ?? subpath,
+      collection,
+      subpath,
+      wikiPath: path.relative(this.wikiRoot, file).split(path.sep).join('/'),
       scheduledTaskId: parsed.data.scheduledTaskId,
+      sourceSessionId: typeof parsed.data.sourceSessionId === 'string' ? parsed.data.sourceSessionId : undefined,
+      versionOf: versionParent.success ? versionParent.data : undefined,
       title: (parsed.data.title as string) ?? id,
       summary: parsed.data.summary ?? '',
       tags: parsed.data.tags ?? [],
+      pithTags: tagState.success ? tagState.data : undefined,
       links: parsed.data.links ?? [],
       content: parsed.content.trim(),
       source: parsed.data.source ?? { type: 'unknown' },
@@ -563,4 +776,13 @@ export function normalizeDate(raw: unknown): string | undefined {
   if (raw instanceof Date) return Number.isNaN(raw.getTime()) ? undefined : raw.toISOString().slice(0, 10);
   if (typeof raw === 'string' && raw.trim()) return raw.trim();
   return undefined;
+}
+
+/** existsSync follows symlinks and misses dangling links, which are occupied paths too. */
+function pathExists(file: string): boolean {
+  try { fs.lstatSync(file); return true; }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw error;
+  }
 }

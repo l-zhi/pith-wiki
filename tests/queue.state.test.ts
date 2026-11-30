@@ -58,12 +58,12 @@ describe('deriveJobId', () => {
 
 describe('readState / writeStateAtomic', () => {
   it('文件不存在时返回 emptyState', () => {
-    expect(readState(statePath)).toEqual({ version: 1, jobs: {}, events: [] });
+    expect(readState(statePath)).toEqual({ version: 2, jobs: {}, events: [] });
   });
 
   it('round-trip: write 后 read 还原原始数据', () => {
     const state: QueueState = {
-      version: 1,
+      version: 2,
       jobs: {
         abc123: {
           id: 'abc123',
@@ -86,7 +86,7 @@ describe('readState / writeStateAtomic', () => {
   it('不写直接残留 .tmp 也不影响读取（.tmp 是中间产物）', () => {
     fs.writeFileSync(`${statePath}.tmp`, '{ malformed', 'utf8');
     // 目标文件没有 → 仍返回 emptyState
-    expect(readState(statePath)).toEqual({ version: 1, jobs: {}, events: [] });
+    expect(readState(statePath)).toEqual({ version: 2, jobs: {}, events: [] });
   });
 
   it('版本不匹配时抛错', () => {
@@ -175,8 +175,7 @@ describe('QueueStore.acquireLock', () => {
   it('已有 lock 且 owner 进程仍在时抛 QueueLockedError', () => {
     const store = new QueueStore(statePath);
     fs.mkdirSync(path.dirname(statePath), { recursive: true });
-    // 写一份"还活着的"lock：用当前进程 pid 不行（会被认作 self-stale），
-    // 用 init 的 pid（1，POSIX 上常驻）来模拟另一个活进程。
+    // 用 init 的 pid（1，POSIX 上常驻）模拟另一个活进程。
     fs.writeFileSync(
       `${statePath}.lock`,
       JSON.stringify({ pid: 1, ts: new Date().toISOString() }),
@@ -201,4 +200,56 @@ describe('QueueStore.acquireLock', () => {
       release();
     }
   });
+});
+
+describe('v1 compatibility', () => {
+  it('reads without writes and retains exact backup and unknown metadata on first mutation', () => {
+    const legacy = { version: 1, jobs: { a: { id: 'a', file: '/old.md', collection: 'work', status: 'completed', force: false,
+      attempts: 1, enqueuedAt: '2020-01-01', finalEntryId: 'old', custom: { retained: true } } }, events: [], custom: 'keep' };
+    const raw = JSON.stringify(legacy, null, 4) + '\n';
+    fs.writeFileSync(statePath, raw);
+    const state = readState(statePath);
+    expect(state.version).toBe(2);
+    expect(fs.readFileSync(statePath, 'utf8')).toBe(raw);
+    expect(fs.existsSync(statePath + '.v1.bak')).toBe(false);
+    writeStateAtomic(statePath, state);
+    expect(fs.readFileSync(statePath + '.v1.bak', 'utf8')).toBe(raw);
+    expect(readState(statePath)).toMatchObject({ custom: 'keep', jobs: { a: { custom: { retained: true }, status: 'completed', finalEntryId: 'old' } } });
+    writeStateAtomic(statePath, state);
+    expect(fs.readFileSync(statePath + '.v1.bak', 'utf8')).toBe(raw);
+  });
+});
+
+it('rejects a truncated empty queue instead of silently erasing history', () => {
+  fs.writeFileSync(statePath, '  \n');
+  expect(() => readState(statePath)).toThrow(/empty/);
+  expect(() => new QueueStore(statePath).mutate(s => { s.events = []; })).toThrow();
+  expect(fs.readFileSync(statePath, 'utf8')).toBe('  \n');
+});
+
+
+it('does not treat another host in the same process as a stale lock owner', () => {
+  const first = new QueueStore(statePath);
+  const release = first.acquireLock();
+  try { expect(() => new QueueStore(statePath).acquireLock()).toThrow(QueueLockedError); }
+  finally { release(); }
+  const secondRelease = new QueueStore(statePath).acquireLock();
+  release(); // Idempotent old release must not delete a subsequent owner's lock.
+  expect(fs.existsSync(`${statePath}.lock`)).toBe(true);
+  secondRelease();
+});
+
+it('refuses to remove a replacement lock when a stale release callback runs', () => {
+  const release = new QueueStore(statePath).acquireLock();
+  const replacement = JSON.stringify({ pid: process.pid, ts: 'replacement', token: 'other' });
+  fs.writeFileSync(`${statePath}.lock`, replacement);
+  expect(() => release()).toThrow('ownership changed');
+  expect(fs.readFileSync(`${statePath}.lock`, 'utf8')).toBe(replacement);
+});
+
+it('does not steal a partially written or unreadable lock', () => {
+  fs.mkdirSync(path.dirname(statePath), { recursive: true });
+  fs.writeFileSync(`${statePath}.lock`, '{');
+  expect(() => new QueueStore(statePath).acquireLock()).toThrow('incomplete');
+  expect(fs.readFileSync(`${statePath}.lock`, 'utf8')).toBe('{');
 });

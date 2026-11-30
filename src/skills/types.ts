@@ -14,7 +14,7 @@ import { z } from 'zod';
  * 风格的 SKILL.md)。
  */
 
-/** skill name 允许的字符:字母 / 数字开头,其后可含 `-` `_` `.`。须与所在目录名一致。 */
+/** skill name 允许的字符:字母 / 数字开头,其后可含 `-` `_` `.`。安装时用作目录名，发现时允许已有目录名不同。 */
 export const SKILL_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
 /**

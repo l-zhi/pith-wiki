@@ -1,0 +1,168 @@
+{
+  "baseline": "1acdb542142037ecf9daa32198e3ced9899c68ac",
+  "purpose": "Design reference for first refactor; overrides in refactor-execution-todo.md take precedence.",
+  "files": [
+    {
+      "path": "design/pith-design-system/project/ui_kits/pith-desktop/App.jsx",
+      "sha256": "e785badee7fb74d3716be70ec16521466a1840c1caa208085f6d1ff271c80804"
+    },
+    {
+      "path": "design/pith-design-system/project/ui_kits/pith-desktop/ArticleReader.jsx",
+      "sha256": "bf0f9377d3fef1c3e119de267785796f31e85f8a63c0c0fd26b3e35f54ae6845"
+    },
+    {
+      "path": "design/pith-design-system/project/ui_kits/pith-desktop/AsciModelSelector.jsx",
+      "sha256": "714e2502be74c320c1ec6d23d6866abaacf602e490217074f20b8f62521b8cfe"
+    },
+    {
+      "path": "design/pith-design-system/project/ui_kits/pith-desktop/AsciPreferences.jsx",
+      "sha256": "abdcbdfb6e3d3bd3d34ffd75459360d68934d82a13745dbc3c90a56e73d66207"
+    },
+    {
+      "path": "design/pith-design-system/project/ui_kits/pith-desktop/AsciPreferencesState.js",
+      "sha256": "d985ee88dc945d250f67435124aabdba8634dcabffe1f8009d25e121a2763666"
+    },
+    {
+      "path": "design/pith-design-system/project/ui_kits/pith-desktop/ChatPane.jsx",
+      "sha256": "99d75a87a5d04b8cd435ceebf7755fd97b475e6e5fc7b0c218451ee55a01e689"
+    },
+    {
+      "path": "design/pith-design-system/project/ui_kits/pith-desktop/CurrentUiBridge.js",
+      "sha256": "dc77731a796c0a10e2417129b91b9497b08f3b40a7b6198c12abacfe723aff02"
+    },
+    {
+      "path": "design/pith-design-system/project/ui_kits/pith-desktop/CurrentUiFeatures.js",
+      "sha256": "8cfce95c16b655e520571b6f813ae875939fc5157ff0717aa7ea2cfb41dcd2cf"
+    },
+    {
+      "path": "design/pith-design-system/project/ui_kits/pith-desktop/CurrentUiI18n.js",
+      "sha256": "0f994276edd95fd1feaff20d377171afa43777792e60084bc1b2e4baf60fd69a"
+    },
+    {
+      "path": "design/pith-design-system/project/ui_kits/pith-desktop/CurrentUiReplica.jsx",
+      "sha256": "4e3d690844009dbc4e63967aae824dd71545c4aae9fb4d53db1a812cbf48a8dc"
+    },
+    {
+      "path": "design/pith-design-system/project/ui_kits/pith-desktop/CurrentUiStore.js",
+      "sha256": "4bc6aba56730ed59a756ffebbfeb270d143b820d48263927f1abeecf5fb70275"
+    },
+    {
+      "path": "design/pith-design-system/project/ui_kits/pith-desktop/Dashboard.jsx",
+      "sha256": "37833863a56e6c5c7fb3a92e11727daff380132715ce20ae9579f8b6b6ab33f1"
+    },
+    {
+      "path": "design/pith-design-system/project/ui_kits/pith-desktop/EntryList.jsx",
+      "sha256": "062cb636d10d9bef4cbcfa41c94a114b3c29c43eccafd80d686c5f2076f5884d"
+    },
+    {
+      "path": "design/pith-design-system/project/ui_kits/pith-desktop/EntryReader.jsx",
+      "sha256": "eac6ee64ba4af655aeedfb3403421477842f6b80e4863fdc7edb298e28d2b628"
+    },
+    {
+      "path": "design/pith-design-system/project/ui_kits/pith-desktop/INTEGRATIONS-DESIGN.md",
+      "sha256": "35576382153ef445f4162a2ce01e2183e3a79d4e829b2a431798c8c5083e41df"
+    },
+    {
+      "path": "design/pith-design-system/project/ui_kits/pith-desktop/IntegrationHub.jsx",
+      "sha256": "32a236618503f8b7f9324c1a82b15d77b72b514b81fd3647cb2249ce5c31edad"
+    },
+    {
+      "path": "design/pith-design-system/project/ui_kits/pith-desktop/IntegrationModel.js",
+      "sha256": "eafc2dba44ff1fc5ee931f71d3c2b2d52a98fe06a200f04ead0c09d19ebfe52a"
+    },
+    {
+      "path": "design/pith-design-system/project/ui_kits/pith-desktop/LibraryBrowser.jsx",
+      "sha256": "f527f4e9b20d68ac5d5adf1190d234339fcf1978aa7eb0024c4aa08e3582761f"
+    },
+    {
+      "path": "design/pith-design-system/project/ui_kits/pith-desktop/LibraryBrowserModel.js",
+      "sha256": "b2cb2c1f4b4adf9d8099479180ff120081a421f50ba74c7040443bb91c4dd541"
+    },
+    {
+      "path": "design/pith-design-system/project/ui_kits/pith-desktop/PrototypePanels.jsx",
+      "sha256": "f38de78e7834b97fbebdbfa5eb7f097e90b3dbf745f7ba582280d1f16d3defd2"
+    },
+    {
+      "path": "design/pith-design-system/project/ui_kits/pith-desktop/PrototypeState.jsx",
+      "sha256": "6e366783ae15fb8685e6ca7ebf1b3d5ac88b2c51a0c5f173700a7be6a6eed305"
+    },
+    {
+      "path": "design/pith-design-system/project/ui_kits/pith-desktop/README.md",
+      "sha256": "657093873670f5eb87b99b17f1a5265af6e316cc7e7bb0689325985db4770104"
+    },
+    {
+      "path": "design/pith-design-system/project/ui_kits/pith-desktop/RefactorPanels.jsx",
+      "sha256": "b252d868776e9f7b79d59d9229ad3bfe6d671eef88e28e95e793a785d340f329"
+    },
+    {
+      "path": "design/pith-design-system/project/ui_kits/pith-desktop/RefactorSidebar.tsx",
+      "sha256": "f803e3a0f997c0f09594927057713ba308ce214c9d2a9c064cff369636663fda"
+    },
+    {
+      "path": "design/pith-design-system/project/ui_kits/pith-desktop/RefactorState.js",
+      "sha256": "ed735e59549d31c61429492cdc6400716db528a800bfe7714115773e6b62ada0"
+    },
+    {
+      "path": "design/pith-design-system/project/ui_kits/pith-desktop/Settings.jsx",
+      "sha256": "6460d2fe0ca99ef83ab05f5ea92b37e900394a0309de90bb4687097d5957cff8"
+    },
+    {
+      "path": "design/pith-design-system/project/ui_kits/pith-desktop/Sidebar.jsx",
+      "sha256": "7c06c4d8a3e71881f859e8cd4c668cf9b94d1ed0a95b0c347036bd1ff1fdcd5a"
+    },
+    {
+      "path": "design/pith-design-system/project/ui_kits/pith-desktop/TaskDashboard.jsx",
+      "sha256": "afb24c775c9dc2e11e8c07eed16c088ff38c5e9e0c7c057f99902ea90eb86e3c"
+    },
+    {
+      "path": "design/pith-design-system/project/ui_kits/pith-desktop/TaskDashboardModel.js",
+      "sha256": "fec87cf94c72af2433e5878b7fbb1f478cc00e90a52382108a2fab4249d5390e"
+    },
+    {
+      "path": "design/pith-design-system/project/ui_kits/pith-desktop/WatchFolders.jsx",
+      "sha256": "d9aee2c13caa66675cde29330865d5eec82883a5381c6e16b6db289c1d68b81d"
+    },
+    {
+      "path": "design/pith-design-system/project/ui_kits/pith-desktop/asci-preferences.css",
+      "sha256": "9e04eac30a5705dbc2eee909d06c62d2ad2193b8bc9f5c4c6027b21dc777dcc8"
+    },
+    {
+      "path": "design/pith-design-system/project/ui_kits/pith-desktop/build-prototype.mjs",
+      "sha256": "18dc2f376a31ec5c0cddf1751b5b439c9f2cdf5a38dc2bda7c8cdc3724616b09"
+    },
+    {
+      "path": "design/pith-design-system/project/ui_kits/pith-desktop/current-ui.css",
+      "sha256": "69bfec9bf73088facd3c9ad0b917b33e6b187aeae041bf2dcf57124992ae4171"
+    },
+    {
+      "path": "design/pith-design-system/project/ui_kits/pith-desktop/data.js",
+      "sha256": "afbbe26929934b436f135ce1c83605fbc22d9a77202dd009eca45bd8729d2ddd"
+    },
+    {
+      "path": "design/pith-design-system/project/ui_kits/pith-desktop/index.html",
+      "sha256": "bb63f8d15a629cd2eb2b4d47d770b33c448127d43c4db63b5562ba83528256a4"
+    },
+    {
+      "path": "design/pith-design-system/project/ui_kits/pith-desktop/integrations.css",
+      "sha256": "2a2357243bd173cbf841fb1a110df07df856e55b4bee319fc9be4a6e424af876"
+    },
+    {
+      "path": "design/pith-design-system/project/ui_kits/pith-desktop/prototype.css",
+      "sha256": "0270e7133342737281f1d536b1ac1e682a28367c387987584a23f30f4be1c789"
+    },
+    {
+      "path": "design/pith-design-system/project/ui_kits/pith-desktop/refactor-ui.css",
+      "sha256": "166d4fe79fdeb18d5174aaac10f6efdfb1dcb8de5b6591b5eac8845f752050b2"
+    },
+    {
+      "path": "design/pith-design-system/project/ui_kits/pith-desktop/watch-folders.css",
+      "sha256": "fbdffea79d1d06906949fab7c6ab4f8895814069db20baf89221f48be27b0d3b"
+    }
+  ],
+  "archive": {
+    "path": "docs/design-snapshots/pith-desktop-v1.tar.gz",
+    "sha256": "3cf4c2ddd91e6d6e4999bbc1cdb71e7e8a78669dfdba16016330d6448c04cdaa",
+    "files": 39,
+    "bytes": 376338
+  }
+}

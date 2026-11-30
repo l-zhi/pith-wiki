@@ -11,7 +11,8 @@ export const markdownPassthrough: Converter = {
   version: '1',
   priority: 0,
   extensions: ['.md', '.markdown'],
-  async convert({ bytes }) {
+  async convert({ bytes }, { signal }) {
+    signal?.throwIfAborted();
     return { content: bytes.toString('utf8') };
   },
 };

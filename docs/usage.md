@@ -1,3 +1,5 @@
+> Historical CLI documentation: the current branch has retired the terminal UI. See [current source setup](install.zh-CN.md) and [refactor progress](refactor-progress.md). Existing installed releases and user data are unchanged.
+
 # Usage
 
 > 中文版 → [usage.zh-CN.md](./usage.zh-CN.md)
@@ -20,8 +22,8 @@ commands.
 
 ## Initialize (`init`)
 
-One-shot setup of `~/.pith-wiki/`: create the directory, write a minimal `.env`,
-optionally write a `config.json`, `chmod 600` the secret. **Run this once after install.**
+One-shot setup of `~/.pith-wiki/`: create the directory and atomically write
+model settings and credentials to `config.json` with mode 0600. **Run this once after install.**
 
 Interactive (default when stdin is a TTY):
 
@@ -44,21 +46,23 @@ Flags:
 
 | Flag | Effect |
 |---|---|
-| `--force` | Overwrite existing `.env` / `config.json` (each backed up to `.pre-init.bak`). |
+| `--force` | Reinitialize `config.json` after preserving a complete recovery copy. |
 | `--provider <id>` | Skip the provider picker. One of: `deepseek`, `openai`, `openrouter`, `qwen`, `kimi`. |
-| `--api-key <key>` | Inline the API key into `.env`'s `<PROVIDER>_API_KEY=` line. |
+| `--api-key <key>` | Write the API key to the selected provider's `apiKey` field in `config.json`. |
 | `--watch-dir <path>` | Set the auto-watch directory (also added to `additionalReadPaths`). `~/` expands. |
 | `--no-initial-scan` | With `--watch-dir`: don't sweep existing files on first REPL start. |
 | `--no-prompt` | Skip interactive prompts even on a TTY. Use defaults + whatever flags you passed. |
 
 Behaviour:
 
-- **Idempotent**: refuses to overwrite an existing `.env` / `config.json` (exit 1).
-- **`--force`**: backs each file up to `*.pre-init.bak`, then overwrites.
-- **Minimal `.env`**: just `<PROVIDER>_API_KEY=<value>` plus one comment line.
-- **Conditional `config.json`**: only written when you pick a non-default
-  provider, or set a watch directory. Default (`deepseek`, no watch) → no
-  `config.json` at all; defaults take over.
+- **Idempotent**: an existing `config.json` is left untouched by default.
+- **`--force`**: preserves the exact old file by content hash, then atomically replaces it with a new minimal configuration. Recovery copies live beside the actual config in `config.json.history/<sha256>.json`, with mode 0600. Repeated initialization retains earlier backups. Damaged files or unsupported format versions require inspection instead of being treated as empty settings.
+- **One config file**: always writes `config.json`, including the provider and credentials; no `.env` is generated.
+- **Custom path**: `PITH_WIKI_CONFIG_PATH` applies to initialization, core loading, and desktop settings.
+
+To recover settings, stop the app and CLI, preserve the current file, inspect the desired recovery copy, then copy it back to the actual config path. Recovery copies contain credentials; keep them out of Git and shared messages. Initialization does not move or clean up Wiki, original sources, or sessions.
+
+Desktop SOUL / REVIEW edits also retain exact recovery copies beside the actual file in `<filename>.history/<sha256>.md`. Explicit clearing backs up the file before removing that override; read failures and external-edit conflicts do not overwrite it. To restore a copy, quit the app, inspect the copy, and copy it back to the path shown in Settings. A custom SOUL path is shared by the editor and runtime; project-local additions remain separate.
 
 For all 5 supported providers, see [Switching providers](#switching-providers) below.
 
@@ -368,3 +372,9 @@ the former the REPL agent loop hangs, without the latter `wiki_ingest` /
 | `--root <dir>` | Override `wikiRoot`. |
 | `--read-path <dir>` | Add an extra readable directory (repeatable; see [docs/config.md#additional-read-paths](config.md#additional-read-paths)). |
 | `--provider <name>` | Temporary provider switch (not persisted). |
+
+### Chat and Wiki models
+
+`activeProvider` selects the chat model. `hydrationProvider` independently selects the API provider used by Wiki ingestion, queue workers and conversation digests. With an empty or omitted selection, API chat uses its current model; delegated CLI chat uses the first configured API provider. Legacy single-provider settings retain their behavior.
+
+An invalid explicit Wiki selection or missing key fails generation without borrowing chat credentials or silently choosing another model. Local reading, retrieval and tool-based reuse of an existing Wiki source do not initialize the Wiki model. CLI `ingest` and `queue run` still validate the Wiki API configuration before execution. Fixing or switching the model does not automatically regenerate existing Wiki content.

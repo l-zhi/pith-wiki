@@ -10,6 +10,9 @@ import {
 import type { ChatClient, TransportPurpose } from './transport.js';
 
 export interface CreateClientOptions {
+  /** Explicit diagnostic calls can disable retries and bound their HTTP transport. */
+  maxRetries?: number;
+  fetch?: typeof globalThis.fetch;
   /**
    * 安全模块的人类可读提示（脱敏发生 / 占位符还原异常），带分级。
    * REPL 传回调接到 UI（常规 masked 默认不打扰用户）；不传时 wrap 层默认打 stderr。
@@ -35,11 +38,12 @@ export interface CreateClientOptions {
  */
 export function createClient(config: Config, opts: CreateClientOptions = {}): ChatClient {
   const purpose: TransportPurpose = opts.purpose ?? 'chat';
-  const client = makeTransport(config, purpose);
+  const client = makeTransport(config, purpose, opts);
   if (!config.securityEnabled) return client;
   // 首次使用：任何一层规则文件都不存在时写入基础模板（apiKey/手机号/身份证/
   // 银行卡/邮箱，全 mask），让默认行为可发现、可编辑。已有文件绝不覆盖。
-  const created = ensureSecurityRulesFile(config.securityRulesFiles);
+  // 只读模式仅加载内置/已有规则，不因为创建 client 而写入配置目录。
+  const created = config.readOnly ? null : ensureSecurityRulesFile(config.securityRulesFiles);
   if (created) {
     opts.onSecurityNotice?.(`security: initialized default rules at ${created}`, 'info');
   }
@@ -52,7 +56,7 @@ export function createClient(config: Config, opts: CreateClientOptions = {}): Ch
 }
 
 /** 按 transport + purpose 造未包裹安全层的裸传输。 */
-function makeTransport(config: Config, purpose: TransportPurpose): ChatClient {
+function makeTransport(config: Config, purpose: TransportPurpose, options: CreateClientOptions): ChatClient {
   if (config.transport === 'pi-ai' && purpose === 'chat') {
     return lazyPiAiClient(config);
   }
@@ -62,6 +66,10 @@ function makeTransport(config: Config, purpose: TransportPurpose): ChatClient {
     // 显式设超时——OpenAI SDK 默认 10 分钟，对自建/兼容端点挂起时体验极差
     // （REPL 会转圈最长 10 分钟才报错）。可通过 config.requestTimeoutMs 调整。
     timeout: config.requestTimeoutMs,
+    ...(options.maxRetries === undefined ? {} : { maxRetries: options.maxRetries }),
+    // SDK v4's NodeNext declarations use node-fetch shims; the desktop/runtime
+    // override is the native Fetch API with the same request/response contract.
+    ...(options.fetch ? { fetch: options.fetch as unknown as NonNullable<ConstructorParameters<typeof OpenAI>[0]>['fetch'] } : {}),
   });
 }
 

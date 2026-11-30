@@ -1,7 +1,9 @@
+import { TagStateSchema } from '../tags.js';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
+import { SubpathSchema, WikiVersionParentSchema, OriginalSourceSchema } from '../types.js';
 
 /**
  * 持久化队列的 schema、序列化和原子 IO。
@@ -14,24 +16,72 @@ import { z } from 'zod';
  *   - events 是定长环形缓冲，避免 state.json 无界增长。
  */
 
-export const QUEUE_STATE_VERSION = 1 as const;
+export const QUEUE_STATE_VERSION = 2 as const;
 const EVENT_RING_CAP = 200;
 
-export const JobStatusSchema = z.enum(['pending', 'running', 'completed', 'dead']);
+export const JobStatusSchema = z.enum(['pending', 'running', 'completed', 'dead', 'paused', 'cancelled', 'needs_attention']);
 export type JobStatus = z.infer<typeof JobStatusSchema>;
+
+export const WikiVersionInputSchema = z.object({
+  requestId: z.string().uuid(), parent: WikiVersionParentSchema,
+  sourceMode: z.enum(['source', 'cache', 'wiki']), sourceRevision: z.string().regex(/^[a-f0-9]{64}$/),
+  contentHash: z.string().regex(/^[a-f0-9]{64}$/), title: z.string(), tags: z.array(z.string()),
+  collection: z.string().min(1), subpath: SubpathSchema.optional(),
+  truncated: z.boolean(), strippedImages: z.boolean(), allowTruncation: z.boolean(),
+  textFormat: z.literal('pdf-pages-v2').optional(),
+  tagState: TagStateSchema.optional(),
+}).strict();
+export const WikiVersionJobSchema = WikiVersionInputSchema.extend({ snapshotHash: z.string().regex(/^[a-f0-9]{64}$/) });
+export type WikiVersionJob = z.infer<typeof WikiVersionJobSchema>;
 
 export const QueueJobSchema = z.object({
   id: z.string().min(1),
-  file: z.string().min(1),
+  file: z.string().min(1).optional(),
+  processing: z.enum(['source', 'wiki']).optional(),
+  wikiRequestedAt: z.string().optional(),
+  wikiVersion: WikiVersionJobSchema.optional(),
+  scheduled: z.object({
+    taskId: z.string(), taskCreatedAt: z.string(), scheduleKey: z.string(),
+    fireTime: z.string(), input: z.string().min(1), title: z.string(),
+    outputSubpath: SubpathSchema, requireApproval: z.boolean(), review: z.boolean(),
+    advance: z.boolean(), resultStatus: z.enum(['ok', 'catchUp']),
+  }).passthrough().optional(),
+  approvalPending: z.boolean().optional(),
+  scheduleRecorded: z.boolean().optional(),
+  sessionId: z.string().optional(),
+  preview: z.string().optional(),
   collection: z.string().min(1),
   force: z.boolean(),
   status: JobStatusSchema,
   attempts: z.number().int().min(0),
+  attemptCount: z.number().int().min(0).optional(),
+  cancelRequestedAt: z.string().optional(),
+  cancelledAt: z.string().optional(),
+  /** User dismissed a failed/review source task; retained as cancelled work. */
+  ignoredAt: z.string().optional(),
+  stage: z.string().optional(),
   lastError: z.string().optional(),
   enqueuedAt: z.string(),
   startedAt: z.string().optional(),
   completedAt: z.string().optional(),
+  /** Explicit user verification; distinct from automatic execution success. */
+  verifiedAt: z.string().optional(),
   finalEntryId: z.string().optional(),
+  /** Physical result identity; legacy slug-only jobs remain readable. */
+  finalWikiPath: z.string().optional(),
+  /** Source changed after observation; informational, never authorization to rehydrate. */
+  sourceChangedAt: z.string().optional(),
+  sourceLocationReview: z.object({ wikiPaths: z.array(SubpathSchema).min(1), revision: z.string().regex(/^[a-f0-9]{64}$/) }).optional(),
+  sourceLocationAcceptedRevision: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  sourceLocationAcceptedHash: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  /** Waiting is still pending work, not a failed parsing attempt. */
+  sourceAvailability: z.object({ state: z.enum(['waiting_download', 'downloading', 'unavailable']), checkedAt: z.string() }).optional(),
+  /** Durable readable source, committed before Wiki generation. Not a Wiki result. */
+  parsedSource: z.object({ cachePath: z.string().min(1), convertedBy: z.string().min(1), convertedVersion: z.string().optional(),
+    sourceHash: z.string().regex(/^[a-f0-9]{64}$/), contentHash: z.string().regex(/^[a-f0-9]{64}$/).optional(), parsedAt: z.string() }).optional(),
+  sourceTitle: z.string().optional(),
+  /** Received image bytes; this receipt does not claim successful decoding or OCR. */
+  originalSource: OriginalSourceSchema.optional(),
   /** ISO 时间戳：在此之前不允许被 worker 拉起。退避闸门。 */
   nextEarliestRunAt: z.string().optional(),
   /**
@@ -46,10 +96,14 @@ export const QueueJobSchema = z.object({
    * 也决定 sidecar 位置：`<wikiRoot>/<collection>/<subpath?>/.cache/<basename>.md`。
    */
   subpath: z.string().optional(),
-});
+}).passthrough().refine(job => Boolean(job.file) !== Boolean(job.scheduled), { message: 'job must have exactly one file or scheduled payload' });
 export type QueueJob = z.infer<typeof QueueJobSchema>;
 
 export const QueueEventKindSchema = z.enum([
+  'needs_attention',
+  'paused',
+  'resumed',
+  'cancel_requested',
   'enqueued',
   'started',
   'ok',
@@ -68,14 +122,14 @@ export const QueueEventSchema = z.object({
   jobId: z.string(),
   kind: QueueEventKindSchema,
   msg: z.string().optional(),
-});
+}).passthrough();
 export type QueueEvent = z.infer<typeof QueueEventSchema>;
 
 export const QueueStateSchema = z.object({
   version: z.literal(QUEUE_STATE_VERSION),
   jobs: z.record(z.string(), QueueJobSchema),
   events: z.array(QueueEventSchema),
-});
+}).passthrough();
 export type QueueState = z.infer<typeof QueueStateSchema>;
 
 export function emptyState(): QueueState {
@@ -115,7 +169,7 @@ export function readState(filePath: string): QueueState {
   } catch (err) {
     throw new Error(`failed to read queue state at ${filePath}: ${(err as Error).message}`);
   }
-  if (!raw.trim()) return emptyState();
+  if (!raw.trim()) throw new Error(`queue state file is empty (${filePath}); restore a valid backup before continuing`);
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
@@ -123,26 +177,53 @@ export function readState(filePath: string): QueueState {
     throw new Error(`queue state file is not valid JSON (${filePath}): ${(err as Error).message}`);
   }
   // 版本不匹配时直接报错，让用户决定怎么处理（手动迁移或删档重来）。
+  // v1 is upgraded in memory. The original bytes are backed up before the first v2 write.
+  if (parsed && typeof parsed === 'object' && 'version' in parsed && parsed.version === 1)
+    return QueueStateSchema.parse({ ...parsed, version: QUEUE_STATE_VERSION });
   return QueueStateSchema.parse(parsed);
 }
 
 /**
- * 原子写：先写到 `<file>.tmp`，再 rename 到目标路径。
- * 仿 LibraryService.put 的同款做法；rename 在同 fs 上是原子的。
+ * Caller owns the mutation lock across read/modify/write. Unique private temp files
+ * are synced before atomic publication; a stale owner is checked before rename.
  */
-export function writeStateAtomic(filePath: string, state: QueueState): void {
+export function writeStateAtomic(filePath: string, state: QueueState, assertOwned: () => void = () => {}): void {
+  QueueStateSchema.parse(state);
+  assertOwned();
   const dir = path.dirname(filePath);
   fs.mkdirSync(dir, { recursive: true });
-  const tmp = `${filePath}.tmp`;
+  if (fs.existsSync(filePath)) {
+    const old = fs.readFileSync(filePath);
+    const parsed = JSON.parse(old.toString('utf8').trim() || '{}');
+    if (parsed.version === 1) {
+      try { fs.writeFileSync(`${filePath}.v1.bak`, old, { flag: 'wx', mode: 0o600 }); }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+        if (!fs.readFileSync(`${filePath}.v1.bak`).equals(old))
+          throw new Error('queue v1 backup differs from current state; preserve both before migration');
+      }
+    }
+  }
+  const tmp = `${filePath}.${crypto.randomUUID()}.tmp`;
   const json = JSON.stringify(state, null, 2);
-  fs.writeFileSync(tmp, json, 'utf8');
-  fs.renameSync(tmp, filePath);
+  const fd = fs.openSync(tmp, 'wx', 0o600);
+  try {
+    fs.writeFileSync(fd, json, 'utf8');
+    fs.fsyncSync(fd);
+    assertOwned();
+    fs.renameSync(tmp, filePath);
+  } finally {
+    fs.closeSync(fd);
+    // Only an unpublished temporary file from this write can be removed.
+    try { fs.unlinkSync(tmp); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+  }
 }
 
 export function countByStatus(
   state: QueueState,
-): Record<'pending' | 'running' | 'completed' | 'dead', number> {
-  const counts = { pending: 0, running: 0, completed: 0, dead: 0 };
+): Record<JobStatus, number> {
+  const counts = { pending: 0, running: 0, completed: 0, dead: 0, paused: 0, cancelled: 0, needs_attention: 0 };
   for (const j of Object.values(state.jobs)) counts[j.status] += 1;
   return counts;
 }

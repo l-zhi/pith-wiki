@@ -87,6 +87,24 @@ describe('cacheSidecarPath', () => {
 });
 
 describe('writeCacheSidecar', () => {
+  it('rejects escaped destinations and symlink directories without touching the target', () => {
+    const input = { wikiRoot: path.join(tmp, 'wiki'), collection: 'work', absFile: '/a.pdf', content: 'new' };
+    expect(() => writeCacheSidecar({ ...input, collection: '../outside' })).toThrow('Invalid');
+    expect(() => writeCacheSidecar({ ...input, subpath: '../outside' })).toThrow('Invalid');
+    const outside = path.join(tmp, 'outside'); fs.mkdirSync(outside);
+    fs.mkdirSync(path.join(input.wikiRoot, 'work'), { recursive: true });
+    fs.symlinkSync(outside, path.join(input.wikiRoot, 'work/.cache'));
+    expect(() => writeCacheSidecar(input)).toThrow('real directory');
+    expect(fs.readdirSync(outside)).toEqual([]);
+  });
+
+  it('rejects a symlink occupying a sidecar name instead of reading or replacing it', () => {
+    const input = { wikiRoot: path.join(tmp, 'wiki'), collection: 'work', absFile: '/a.pdf', content: 'new' };
+    const outside = path.join(tmp, 'original.md'); fs.writeFileSync(outside, 'untouched');
+    const destination = cacheSidecarPath(input); fs.mkdirSync(path.dirname(destination), { recursive: true }); fs.symlinkSync(outside, destination);
+    expect(() => writeCacheSidecar(input)).toThrow('regular file');
+    expect(fs.readFileSync(outside, 'utf8')).toBe('untouched');
+  });
   it('原子写：目标父目录自动 mkdir，内容写入并返回绝对路径', () => {
     const out = writeCacheSidecar({
       wikiRoot: path.join(tmp, 'wiki'),
@@ -102,16 +120,19 @@ describe('writeCacheSidecar', () => {
     );
   });
 
-  it('已存在 sidecar 被覆盖（force re-ingest 场景）', () => {
+  it('转换内容变化时保留旧 sidecar，重试复用新版本', () => {
     const wikiRoot = path.join(tmp, 'wiki');
-    writeCacheSidecar({ wikiRoot, collection: 'tech', absFile: '/x.pdf', content: 'v1' });
+    const previous = writeCacheSidecar({ wikiRoot, collection: 'tech', absFile: '/x.pdf', content: 'v1' });
     const out = writeCacheSidecar({
       wikiRoot,
       collection: 'tech',
       absFile: '/x.pdf',
       content: 'v2',
     });
+    expect(out).not.toBe(previous);
+    expect(fs.readFileSync(previous, 'utf8')).toBe('v1');
     expect(fs.readFileSync(out, 'utf8')).toBe('v2');
+    expect(writeCacheSidecar({wikiRoot, collection:'tech', absFile:'/x.pdf', content:'v2'})).toBe(out);
   });
 
   it('CJK 文件名照样落地', () => {

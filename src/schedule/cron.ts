@@ -1,17 +1,15 @@
-/**
- * 极简 5 字段 cron 求值器（分 时 日 月 周）。
- *
- * 为什么自己写：项目离线、依赖极简（连 zodToJsonSchema 都是手搓的），而定时
- * 任务只需要两件事——「校验表达式」和「给定时刻求下一次触发」。标准 5 字段
- * 语法（`*` / 列表 `,` / 范围 `-` / 步长 `*​/n`）足够覆盖个人知识库的周期需求，
- * 没必要为此拉一个 cron 库。
- *
- * 语义对齐 Vixie cron：
- *   - 字段范围：分 0-59 / 时 0-23 / 日 1-31 / 月 1-12 / 周 0-6（0=周日，7 也接受为周日）
- *   - day-of-month 与 day-of-week 都被限制（非 `*`）时取 **并集**（OR），与 crontab 一致
- *   - 求值在**本机本地时区**进行（v1：tz 字段仅作元数据展示，不做跨时区换算——
- *     无依赖下做对 DST 太脆，留作后续）
- */
+/** Five-field cron. Legacy tasks retain the original local-time evaluator;
+ * explicitly zoned tasks use cron-parser for IANA zones and DST transitions. */
+import { CronExpressionParser, type CronExpression } from 'cron-parser';
+
+export function isValidTimeZone(timeZone: string): boolean {
+  try { new Intl.DateTimeFormat('en', { timeZone }).format(0); return !!timeZone; }
+  catch { return false; }
+}
+
+export function systemTimeZone(): string {
+  return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+}
 
 interface CronFields {
   minute: Set<number>;
@@ -51,6 +49,7 @@ function parseField(raw: string, spec: FieldSpec, normalize?: (n: number) => num
       rangeStr = token.slice(0, slash);
       stepStr = token.slice(slash + 1);
     }
+    if (stepStr !== undefined && !/^\d+$/.test(stepStr)) throw new Error(`invalid cron step "${stepStr}"`);
     const step = stepStr === undefined ? 1 : Number(stepStr);
     if (!Number.isInteger(step) || step < 1)
       throw new Error(`invalid cron step "${stepStr}" in "${raw}"`);
@@ -71,6 +70,7 @@ function parseField(raw: string, spec: FieldSpec, normalize?: (n: number) => num
     }
     // dow 允许输入到 7（=周日），其余字段输入上限即 spec.max
     const inputMax = normalize ? 7 : spec.max;
+    if (lo < spec.min || hi > inputMax || lo > hi) throw new Error(`invalid cron range "${raw}"`);
     for (let n = lo; n <= hi; n += step) {
       if (n < spec.min || n > inputMax) {
         throw new Error(`cron value ${n} out of range [${spec.min},${inputMax}] in "${raw}"`);
@@ -82,7 +82,8 @@ function parseField(raw: string, spec: FieldSpec, normalize?: (n: number) => num
 }
 
 function parseNum(s: string, ctx: string): number {
-  const n = Number(s.trim());
+  if (!/^\d+$/.test(s)) throw new Error(`invalid cron number "${s}" in "${ctx}"`);
+  const n = Number(s);
   if (!Number.isInteger(n)) throw new Error(`invalid cron number "${s}" in "${ctx}"`);
   return n;
 }
@@ -133,10 +134,11 @@ function matches(f: CronFields, d: Date): boolean {
 const MAX_LOOKAHEAD_MINUTES = 366 * 24 * 60;
 
 /**
- * 求严格晚于 `after` 的下一次触发时刻（按本地时区，秒/毫秒清零）。
+ * 求严格晚于 `after` 的下一次触发时刻；省略 timeZone 保留旧本地求值。
  * 找不到（如不可能的 2-30）→ null。
  */
-export function nextFireAfter(expr: string, after: Date): Date | null {
+export function nextFireAfter(expr: string, after: Date, timeZone?: string): Date | null {
+  if (timeZone !== undefined) return zonedInterval(expr, after, timeZone)?.next().toDate() ?? null;
   const f = parseCron(expr);
   const d = new Date(after.getTime());
   d.setSeconds(0, 0);
@@ -148,15 +150,62 @@ export function nextFireAfter(expr: string, after: Date): Date | null {
   return null;
 }
 
-/** 枚举 `[after, until]` 窗口内的所有触发点（日历用，封顶 cap 条防失控）。 */
-export function fireTimesBetween(expr: string, after: Date, until: Date, cap = 500): Date[] {
+/** 枚举 `(after, until]` 窗口内的所有触发点（日历用，封顶 cap 条防失控）。 */
+export function fireTimesBetween(expr: string, after: Date, until: Date, cap = 500, timeZone?: string): Date[] {
   const out: Date[] = [];
   let cursor = after;
+  const interval = timeZone === undefined ? undefined : zonedInterval(expr, after, timeZone);
   while (out.length < cap) {
-    const next = nextFireAfter(expr, cursor);
+    const next = interval === undefined ? nextFireAfter(expr, cursor) : interval?.next().toDate();
     if (!next || next.getTime() > until.getTime()) break;
     out.push(next);
     cursor = next;
   }
   return out;
+}
+
+/** Expand the existing narrow syntax so upgrading does not reinterpret e.g. 5/10.
+ * Keep literal day wildcards: these decide day-of-month / day-of-week OR semantics. */
+function zonedInterval(expr: string, after: Date, timeZone: string): CronExpression | null {
+  if (!isValidTimeZone(timeZone)) throw new Error(`invalid time zone: ${timeZone}`);
+  const f = parseCron(expr);
+  const monthLengths = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  if (!f.dowRestricted && ![...f.month].some(month => [...f.dom].some(day => day <= monthLengths[month - 1]))) return null;
+  const list = (values: Set<number>) => [...values].sort((a, b) => a - b).join(',');
+  const canonical = [list(f.minute), list(f.hour), f.domRestricted ? list(f.dom) : '*',
+    list(f.month), f.dowRestricted ? list(f.dow) : '*'].join(' ');
+  try { return CronExpressionParser.parse(canonical, { currentDate: after, tz: timeZone }); }
+  catch (error) {
+    // Preserve valid-but-impossible legacy expressions (February 30) as no occurrence.
+    if (error instanceof Error && error.message === 'Invalid explicit day of month definition') return null;
+    throw error;
+  }
+}
+
+/** Most recent occurrence in (since, until]. Forward evaluation is authoritative:
+ * reverse DST iteration may select the second repeated hour or miss a shifted hour.
+ * Use reverse only to locate a window, then evaluate forward from before that day. */
+export function latestFireBetween(expr: string, since: Date, until: Date, timeZone?: string): Date | null {
+  if (until <= since) return null;
+  let cursor = since;
+  let last: Date | null = null;
+  if (timeZone !== undefined) {
+    const reverse = zonedInterval(expr, new Date(until.getTime() + 1), timeZone);
+    if (!reverse) return null;
+    const candidate = reverse.prev().toDate();
+    cursor = new Date(Math.max(since.getTime(), candidate.getTime() - 48 * 60 * 60 * 1000));
+    const forward = zonedInterval(expr, cursor, timeZone)!;
+    for (;;) {
+      const next = forward.next().toDate();
+      if (next > until) return last;
+      last = next;
+    }
+  }
+  // Preserve legacy local Date/DST semantics until the user explicitly changes mode.
+  for (;;) {
+    const next = nextFireAfter(expr, cursor);
+    if (!next || next > until) return last;
+    last = next;
+    cursor = next;
+  }
 }

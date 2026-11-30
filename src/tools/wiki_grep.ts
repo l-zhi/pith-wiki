@@ -1,6 +1,7 @@
-import fs from 'node:fs';
 import { z } from 'zod';
-import { resolveSafePath, truncatePayload } from './safety.js';
+import { readEntrySource } from '../wiki/sourceRead.js';
+import { readSourceDocument } from '../wiki/sourceDocuments.js';
+import { resolveRetrievalScope, inRetrievalScope, sourceSafety, toolSourceDocuments } from './wikiSources.js';
 import type { ToolContext, ToolDef } from './index.js';
 import type { Entry } from '../wiki/types.js';
 
@@ -82,38 +83,17 @@ interface GrepMatch {
  *   - 否则（url/inline、二进制无 sidecar、越界沙箱、缺失、读失败）→ 回退内存压缩 content，
  *     field='content'（保证不回退功能）。
  */
-function resolveBody(
-  entry: Entry,
-  ctx: ToolContext,
-): { text: string; field: BodyField; sourcePath?: string } {
-  const fallback = { text: entry.content, field: 'content' as const };
-  if (entry.source.type !== 'file') return fallback;
-
-  const readPath = entry.source.cachePath ?? entry.source.value;
-  if (!readPath) return fallback;
-  // sidecar 一定是转换后的 .md（文本）；没有 sidecar 时只接受文本扩展名，避免 grep 二进制原文
-  const isText = !!entry.source.cachePath || /\.(md|markdown|txt)$/i.test(readPath);
-  if (!isText) return fallback;
-
-  try {
-    const safe = resolveSafePath(readPath, 'read', {
-      workspaceRoot: ctx.config.workspaceRoot,
-      wikiRoot: ctx.config.wikiRoot,
-      maxPayloadBytes: ctx.config.maxToolPayloadBytes,
-      readOnly: ctx.config.readOnly,
-      additionalReadPaths: ctx.config.additionalReadPaths,
-    });
-    if (!fs.existsSync(safe) || fs.statSync(safe).isDirectory()) return fallback;
-    const raw = truncatePayload(fs.readFileSync(safe, 'utf8'), ctx.config.maxToolPayloadBytes);
-    return { text: raw, field: 'source', sourcePath: readPath };
-  } catch {
-    // 越界沙箱 / 读失败 → 回退 content，不让单条坏 source 影响整次 grep
-    return fallback;
-  }
+function resolveBody(entry: Entry, ctx: ToolContext, maxBytes: number) {
+  const source = readEntrySource(entry, sourceSafety(ctx), maxBytes);
+  return { text: source.available ? source.text : entry.content,
+    field: source.available ? 'source' as const : 'content' as const,
+    sourcePath: source.available ? entry.source.cachePath ?? entry.source.value : undefined,
+    bytesRead: source.bytesRead, truncated: source.truncated,
+    unavailable: entry.source.type === 'file' && !source.available };
 }
 
 function grepEntry(
-  entry: Entry,
+  entry: Pick<Entry, 'title' | 'summary' | 'tags'>,
   body: { text: string; field: BodyField },
   matchers: Matcher[],
   maxPerEntry: number,
@@ -161,7 +141,7 @@ function grepEntry(
 export const wikiGrepTool: ToolDef<typeof params> = {
   name: 'wiki_grep',
   description:
-    'Exact substring/regex search across wiki entries — by DEFAULT over each entry\'s ORIGINAL source text (the raw .md, or the converted .md sidecar for PDF/EML/HTML), plus title/summary/tags. This finds verbatim words even when hydration compressed them out of the digest. Falls back to the in-memory compressed body when an entry has no readable file source (url/inline/binary). Use this — NOT wiki_query — when you have an exact literal to find (an identifier like `json_object`, a verbatim phrase, a URL, an error string), or need EVERY entry mentioning something (a census). patterns is OR-combined: for fixed values with multiple surface forms (dates, IDs) list ALL forms in one call (e.g. ["2026-06-04","2026/06/04","2026年6月4日"]) or pass one covering regex with regex:true. Returns matched ids + 1-based line numbers; each item\'s `searched` says whether the original source or the compressed content was matched. Note: only entries already in the index are searched; files that failed to ingest are not visible here.',
+    'Exact substring/regex search across wiki entries — by DEFAULT over each entry\'s ORIGINAL source text (the raw .md, or the converted .md sidecar for PDF/EML/HTML), plus title/summary/tags. This finds verbatim words even when hydration compressed them out of the digest. Falls back to the in-memory compressed body when an entry has no readable file source (url/inline/binary). Use this — NOT wiki_query — when you have an exact literal to find (an identifier like `json_object`, a verbatim phrase, a URL, an error string), or need EVERY entry mentioning something (a census). patterns is OR-combined: for fixed values with multiple surface forms (dates, IDs) list ALL forms in one call (e.g. ["2026-06-04","2026/06/04","2026年6月4日"]) or pass one covering regex with regex:true. Returns matched ids + 1-based line numbers; each item\'s `searched` says whether the original source or the compressed content was matched. Also searches admitted originals with no Wiki, including failed or pending tasks. These have source_job_id instead of a Wiki id; read them with wiki_read_source(source_job_id). Reads are bounded: inspect source_unavailable, source_truncated and source_warning before claiming a complete census. Match line numbers refer to the displayed text, not PDF page numbers.',
   parameters: params,
   handler: async (args, ctx) => {
     if (args.patterns.length === 0) {
@@ -171,12 +151,20 @@ export const wikiGrepTool: ToolDef<typeof params> = {
     const { matchers, error } = buildMatchers(args.patterns, args.regex, args.ignore_case);
     if (error) return { ok: false, error };
 
-    const all = ctx.library.list(args.collection);
+    ctx.signal?.throwIfAborted();
+    ctx.library.refreshIfStale();
+    const scope = resolveRetrievalScope(ctx);
+    const all = ctx.library.list(args.collection).filter(entry => inRetrievalScope(entry, scope));
     // 最新的优先（与 wiki_list 一致：用户更可能记得最近写的）
     all.sort((a, b) => b.updated.localeCompare(a.updated));
 
     const items: Array<{
-      id: string;
+      id?: string;
+      source_job_id?: string;
+      wiki_generated?: false;
+      processing?: 'source' | 'wiki';
+      status?: string;
+      wiki_path?: string;
       title: string;
       collection: string;
       searched: BodyField;
@@ -185,16 +173,22 @@ export const wikiGrepTool: ToolDef<typeof params> = {
       match_count: number;
       matches: GrepMatch[];
     }> = [];
-    let totalMatched = 0;
+    let totalMatched = 0, sourceUnavailable = 0, sourceTruncated = 0;
+    let remaining = 32 * 1024 * 1024;
 
     for (const entry of all) {
-      const body = resolveBody(entry, ctx);
+      ctx.signal?.throwIfAborted();
+      const body = resolveBody(entry, ctx, Math.min(ctx.config.maxToolPayloadBytes, 2 * 1024 * 1024, remaining));
+      remaining -= body.bytesRead;
+      if (body.unavailable) sourceUnavailable++;
+      if (body.truncated) sourceTruncated++;
       const matches = grepEntry(entry, body, matchers, args.max_matches_per_entry);
       if (matches.length === 0) continue;
       totalMatched++;
       if (items.length < args.max_entries) {
         items.push({
           id: entry.id,
+          wiki_path: entry.wikiPath,
           title: entry.title,
           collection: entry.collection,
           searched: body.field,
@@ -209,8 +203,26 @@ export const wikiGrepTool: ToolDef<typeof params> = {
       }
     }
 
+    const sources = toolSourceDocuments(ctx, args.collection);
+    for (const document of sources.documents) {
+      ctx.signal?.throwIfAborted();
+      const preview = readSourceDocument(document, sourceSafety(ctx), Math.min(ctx.config.maxToolPayloadBytes, 2 * 1024 * 1024, remaining));
+      remaining -= preview.bytesRead;
+      if (!preview.available) sourceUnavailable++;
+      if (preview.truncated) sourceTruncated++;
+      const matches = grepEntry({ title: document.title, summary: '', tags: [] },
+        { text: preview.text, field: 'source' }, matchers, args.max_matches_per_entry);
+      if (!matches.length) continue;
+      totalMatched++;
+      if (items.length < args.max_entries) items.push({ source_job_id: document.jobId, status: document.status,
+        wiki_generated: false, processing: document.processing,
+        title: document.title, collection: document.collection, searched: 'source', source: document.source,
+        source_path: document.source.cachePath ?? document.source.value, match_count: matches.length, matches });
+    }
+
     return {
       ok: true,
+      source_unavailable: sourceUnavailable, source_truncated: sourceTruncated, source_warning: sources.warning,
       mode: args.regex ? 'regex' : 'literal',
       patterns: args.patterns,
       total_matched: totalMatched,

@@ -1,79 +1,90 @@
 # pith
 
-本地优先的 LLM 第二大脑：把原始文档"水合"成稠密 Markdown 条目，用加权关键词 + 链接图检索（无 embeddings），通过带沙箱工具的 agent 对话访问。单一上下文仓库——CLI 与桌面端共享同一套领域语言。
+本地优先的知识工作区。原文可独立收集、阅读和检索，Wiki 是可选的整理成果；已有内容持续保留和复用。
 
 ## Language
 
-### 命名
+### 产品名称
 
 **pith**:
-产品与品牌名。桌面应用对外只叫 pith。
-_Avoid_: pith-wiki（作为产品名时）、pith-brain
+产品与桌面应用的名称。
+_Avoid_: pith-wiki、pith-brain（作为产品名时）
 
 **pith-wiki**:
-已发布的 npm CLI 包名，历史名称保留不改。仅指 CLI 发行物。
-_Avoid_: 用它指代整个产品
+共享核心包及已发布旧终端产品的历史名称，不代表当前桌面产品。
 
 **pith-brain**:
-仓库/目录名，无产品含义。文档里不要用它指代产品或包。
+仓库或目录的名称，没有独立产品含义。
 
-**@pith/\***:
-monorepo 包作用域：@pith/core（领域核心）、@pith/cli（pith-wiki 的源）、@pith/desktop（桌面应用）。
+### 资料与整理
 
-## Example dialogue
+**Source（原文）**:
+资料的原始内容及其来源，可以是本地文件、远端内容或已收集的本地副本。原文尚未生成 Wiki、整理失败或远端连接已断开，都不等于本地资料不存在。
+_Avoid_: Wiki、摘要（指原文时）
 
-> **Dev**：用户在 Inbox 里点开一篇笔记问 AI——
-> **Domain expert**：停。Inbox 里没有"笔记"，Inbox 列的是队列任务（pending/running/dead）。水合成功后产物是 Entry，住在某个 Collection 里，在条目列表/Reader 里看。
-> **Dev**：好，那用户在 Reader 里读一个 Entry，想就它提问。聊天会自动知道他在读什么吗？
-> **Domain expert**：不会。Scope 永远显式——"在聊天中打开"动作往输入框预填 @条目ID，用户能看见、能删。聊天绝不静默跟随 UI 状态。
-> **Dev**：这个提问发生在哪？
-> **Domain expert**：一个 Session 里。Session 是持久化、可恢复的，桌面端多个 Session 可以并行跑；它们都活在 Engine 进程里，共享同一份条目索引。Engine 里还跑着 Queue Worker——别把这两个混叫 "worker"。
-
-### 核心领域
-
-**Entry（条目）**:
-水合后的稠密 Markdown 文档，wiki 的原子单位。落盘于 `<wikiRoot>/<collection>/<id>.md`，frontmatter 携带正向链接；反向链接是派生数据。
-_Avoid_: note、document、笔记（指条目时）
+**Wiki / Entry（整理文档 / 条目）**:
+可独立阅读和编辑的知识文档，可由原文整理生成，也可由用户创建。已有 Wiki 不因扫描、原文变化或升级自动覆盖；显式再次生成保留为新版本。
+_Avoid_: 原文、索引（指 Wiki 正文时）
 
 **Collection（集合）**:
-条目的一级归属目录，也是浏览与检索的分组单位。
-_Avoid_: folder、分类
+资料浏览与检索的归属分组，集合内可包含多层文件夹。
+_Avoid_: 文件夹（泛指任意层级时）
 
-**Hydration（水合）**:
-把原始来源压缩成 Entry 的 LLM 加工过程。产物是 Entry，不是摘要。
-_Avoid_: 摘要、总结、索引（指该过程时）
+**Folder（文件夹）**:
+资料浏览中的目录层级，可同时包含子文件夹和文件；来源目录与 Wiki 的保存位置可以不同。
 
-**Digest**:
-把当前对话水合成 Entry 的动作（`/digest`）。是 Hydration 的对话特例。
+**Tag（标签）**:
+用于描述和检索资料的分类标记。用户确认的标签、自动建议和已拒绝的建议具有不同含义。
+
+**Output（输出）**:
+聊天或定时任务产生的可回看成果，在集合区独立展示。输出文件、原始会话记录和普通资料不能混为一类。
+
+**Hydration（Wiki 化 / 整理）**:
+用模型将原文整理为 Wiki 的加工过程，是收集原文之后可选的一步。
+_Avoid_: 登记、解析、索引（指该过程时）
+
+**Digest（总结入库）**:
+用户明确将一段对话整理为 Wiki 的动作；不等于压缩聊天上下文，也不是自动提取长期记忆。
+
+### 对话与授权
 
 **Session（会话）**:
-用户与 agent 的一段可恢复对话，桌面端的持久化与并行执行单位。一个 Session 隶属一个全局工作区。
-_Avoid_: conversation、chat（指持久化对象时）
-
-**Inbox（收件箱）**:
-桌面端 ingest 队列的视图：pending / running / dead 任务的家，dead 在此重试或清除。徽标计数 = pending + dead。它展示的是队列任务，不是 Entry。
-_Avoid_: 待审阅条目箱（那是另一个尚不存在的概念）
-
-**Approval（审批）**:
-对单次敏感工具动作（写路径 / 执行二进制）的用户授权。会话内记忆，跨重启不保留。
+用户与助手的一段可恢复对话。查看历史与继续对话是不同动作，选择新模型不改变历史回复的归属。
 
 **Scope（检索范围）**:
-一次提问显式圈定的集合/条目集（@-mention 产生），旁路给 agent 的检索边界。永远显式，绝不静默跟随 UI 状态。
-_Avoid_: context（指该机制时）
+用户为一次提问明确选择的集合、目录、具体 Wiki 或原文。范围不随正在阅读的页面静默变化，也不增加来源访问权限。
+_Avoid_: 上下文（泛称）
+
+**Approval（审批）**:
+对需要确认的工具动作作出的授权决定，不等同于发现工具、安装技能或授予服务的全部能力。
+
+**Connection（连接）**:
+外部服务的账号绑定及获准使用的能力。主动断开停止远端调用与新导入，已保存的本地副本继续可用。
+
+**Skill（技能）**:
+可安装的操作说明与工具使用声明，不等同于服务账号或登录授权。
+
+### 任务与运行
+
+**Job（任务）**:
+一项可跟踪进度和处理结果的工作。重试、暂停、取消和结果待核对各有不同含义；取消不计为成功。
+
+**Dashboard（仪表盘）**:
+任务概览、列表及适用操作的统一入口；旧 Inbox／任务中心入口归入此视图，不再是独立模块。
+
+**Scheduled task（定时规则）**:
+按指定时间发起一段输入的规则，与每次触发产生的任务及运行记录不同。应用完全退出时不执行，重新打开后按规则处理漏跑。
 
 **Workspace（工作区）**:
-读写沙箱与项目级配置（SOUL / skills / security 叠加层）的根。CLI 下 = cwd；桌面端全局唯一、固定配置。
-_Avoid_: project、根目录（泛称）
+本地工作的资料访问与配置范围；当前桌面应用使用一个全局工作区。
+_Avoid_: 任意目录、项目（泛称）
 
-**Wiki Root**:
-条目库的根目录（默认 `~/.pith-wiki/wiki-data`），Collection 的家。与 Workspace 是两个正交的根。
+**Wiki Root（Wiki 根目录）**:
+Wiki 集合的保存根，不等同于工作区或外部原文所在目录。
 
-### 进程
+**Engine（运行引擎）**:
+桌面应用的核心运行宿主，协调会话、资料和任务服务。
+_Avoid_: Queue Worker（指整个宿主时）
 
-**Engine**:
-桌面端唯一的核心宿主进程（Electron utilityProcess）。托管 LibraryService、SkillRegistry、全部 Agent 实例和 Queue Worker；renderer 只通过它访问领域核心。
-_Avoid_: worker（指本进程时）、core host
-
-**Queue Worker**:
-ingest 队列的消化进程/循环（`/queue` 的 self/external mode）。桌面端运行在 Engine 内部；CLI 下独立运行。
-_Avoid_: ingester、后台任务（泛称）
+**Queue Worker（任务执行器）**:
+处理已入队工作的执行者，与会话助手及任务列表不同；不是独立终端产品入口。

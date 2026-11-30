@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import matter from 'gray-matter';
+import { parseFrontmatter } from '../frontmatter.js';
 import { SkillRegistry } from './registry.js';
 import { type Skill, SkillFrontmatterSchema } from './types.js';
 
@@ -39,6 +39,11 @@ export interface BuildSkillRegistryOptions {
 export async function buildSkillRegistry(
   opts: BuildSkillRegistryOptions,
 ): Promise<SkillRegistry> {
+  return discoverSkillRegistry(opts);
+}
+
+/** Shared synchronous discovery for catalog construction and effective-version removal. */
+export function discoverSkillRegistry(opts: BuildSkillRegistryOptions): SkillRegistry {
   const registry = new SkillRegistry();
   const warn = opts.onWarn ?? (() => {});
 
@@ -71,7 +76,7 @@ export async function buildSkillRegistry(
  */
 export function loadSkill(skillDir: string): Skill {
   const raw = fs.readFileSync(path.join(skillDir, SKILL_FILE), 'utf8');
-  const parsed = matter(raw);
+  const parsed = parseFrontmatter(raw);
   const fm = SkillFrontmatterSchema.parse(parsed.data);
   const body = parsed.content.trim();
   if (!body) throw new Error('skill has an empty body');

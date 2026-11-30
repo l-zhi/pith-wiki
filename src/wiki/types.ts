@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { TagStateSchema } from './tags.js';
 
 /**
  * 合法的 entry id 正则。允许两种命名风格混用：
@@ -23,6 +24,8 @@ import { z } from 'zod';
 export const ID_RE =
   /^[a-z0-9\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}][a-z0-9\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}-]*$/u;
 
+export const OriginalSourceSchema = z.object({ cachePath: z.string().min(1), contentHash: z.string().regex(/^[a-f0-9]{64}$/) });
+
 export const SourceSchema = z.object({
   type: z.enum(['url', 'file', 'inline', 'unknown']),
   value: z.string().optional(),
@@ -32,6 +35,7 @@ export const SourceSchema = z.object({
    * 老 entry 没这字段照样 parse。
    */
   convertedBy: z.string().optional(),
+  convertedVersion: z.string().optional(),
   /**
    * 转换器产出的 markdown sidecar 绝对路径。
    * 仅当 converter 是非 passthrough（pdf / docx / html / text 等）时填入；
@@ -40,6 +44,7 @@ export const SourceSchema = z.object({
    * value 仍指向原始路径，作为溯源；老 entry 没这字段照样 parse。
    */
   cachePath: z.string().optional(),
+  original: OriginalSourceSchema.optional(),
 });
 
 /**
@@ -71,6 +76,8 @@ export const SubpathSchema = z.string().refine(isValidSubpath, {
     'subpath must be POSIX-style relative path (no leading/trailing slash, no .. or dot segments, no \\ or NUL)',
 });
 
+export const WikiVersionParentSchema = z.object({ wikiPath: SubpathSchema, revision: z.string().regex(/^[a-f0-9]{64}$/) });
+
 export const EntrySchema = z.object({
   id: z
     .string()
@@ -89,9 +96,16 @@ export const EntrySchema = z.object({
   subpath: SubpathSchema.optional(),
   /** 产出此条目的定时任务；源资料与生成内容可据此区分。 */
   scheduledTaskId: z.string().optional(),
+  /** Explicit conversation summary origin; never backfilled by rewriting legacy Wiki. */
+  sourceSessionId: z.string().optional(),
+  /** Explicitly generated successor; old physical Wiki and revision remain its parent. */
+  versionOf: WikiVersionParentSchema.optional(),
+  /** Derived physical path relative to wikiRoot, for disambiguation. Never written into Wiki frontmatter. */
+  wikiPath: SubpathSchema.optional(),
   title: z.string().min(1),
   summary: z.string().default(''),
   tags: z.array(z.string()).default([]),
+  pithTags: TagStateSchema.optional(),
   links: z.array(z.string()).default([]),
   content: z.string(),
   source: SourceSchema.default({ type: 'unknown' }),

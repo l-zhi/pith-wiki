@@ -5,7 +5,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   listBundledSkills,
   resolveBundledSkill,
@@ -18,7 +18,10 @@ let tmp: string;
 beforeEach(() => {
   tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pith-bundled-'));
 });
-afterEach(() => fs.rmSync(tmp, { recursive: true, force: true }));
+afterEach(() => {
+  vi.unstubAllEnvs();
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
 
 function mk(base: string, name: string, md: string) {
   const dir = path.join(base, name);
@@ -71,6 +74,7 @@ describe('仓库真实 bundled-skills（集成）', () => {
   });
 
   it('skill add 内置名 weread → 从捆绑目录安装（零下载）', () => {
+    vi.stubEnv('WEREAD_API_KEY', undefined);
     const skillsRoot = path.join(tmp, 'skills');
     const config = { skillDirs: [skillsRoot] } as unknown as Config;
     const r = installSkillFromSource('weread', config);

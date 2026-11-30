@@ -1,4 +1,6 @@
 import { Agent as PiAgentCore, type AgentTool } from '@earendil-works/pi-agent-core';
+import { noTelemetry, type Telemetry } from '@core/telemetry.js';
+import { DEFAULT_MAX_CONTEXT_TOKENS } from '@core/config.js';
 import type {
   Api,
   AssistantMessage,
@@ -8,24 +10,18 @@ import type {
   TSchema,
 } from '@earendil-works/pi-ai';
 import { fromPiMessages, piBlocksText, toPiMessages } from '@core/llm/piMessageMap.js';
+import { stripNonStandardFields } from '@core/llm/piAiTransport.js';
+import { SecurityBlockError } from '@core/security/sanitizer.js';
+import { MASK_NOTE } from '@core/security/wrap.js';
+import { ConversationContext, ContextBudgetError, contextSize } from './conversationContext.js';
 import type { AgentLike } from './sessionManager.js';
 import type { ScopeDTO } from '../shared/protocol.js';
 
 /**
- * PiCoreAgent —— 用 `@earendil-works/pi-agent-core` 的 agent loop 跑 pith 的工具与会话
- * （迁移路线 **A** 的 tracer bullet，见 docs/research-pi-harness-migration.md §5）。
- *
- * 与路线 B（只换传输层）的区别：B 保留 pith 手写的 tool loop，只把出站 HTTP 换成 pi-ai；
- * A 把 loop 本身交给 pi-agent-core，于是拿到它的流式事件、并行工具执行、steering/follow-up
- * 这些能力（compaction / 树形会话属于 pi-coding-agent 那一层，不在本文件范围）。
- *
- * 设计约束（刻意的，让这个文件可以脱离 Electron 与真实 provider 测试）：
- *   - **依赖注入**：models/model/tools/security 全部由宿主传入。工具是 `PiCoreToolSpec`
- *     （name + JSON Schema + execute），宿主负责把 pith 的 zod 工具与 ToolContext 适配过来。
- *   - **对外仍是 AgentLike**：SessionManager 眼里与内置 Agent / 三个委托 CLI agent 可互换。
- *   - **历史仍是 OpenAI 形状**：`exportHistory()` 用 `fromPiMessages` 翻回来，既有的
- *     JSONL 持久化、`deriveDisplay` UI 回放、transcript 一行都不用改。这是让 A 可以
- *     增量落地（而不是一次性大爆炸）的关键。
+ * Desktop API conversation runtime. pi drives the loop; existing pith handlers
+ * own scope, approvals, sandboxing and writes. Requests share the core privacy
+ * policy, and exported history stays compatible with existing JSONL sessions.
+ * Models and tools are injected so contracts can exercise the real loop offline.
  */
 
 /** pith 工具的最小描述：JSON Schema + 一个「返回任意 JSON」的 execute。 */
@@ -34,6 +30,8 @@ export interface PiCoreToolSpec {
   description: string;
   /** JSON Schema（pith 侧由 `toolsForOpenAI` 从 zod 产出）。 */
   parameters: Record<string, unknown>;
+  /** Native schemas are validated by the executor without pi's type coercion. */
+  preserveArguments?: boolean;
   /**
    * pith 的工具语义：**返回**任意 JSON（失败也返回 `{ok:false,error}` 而不是抛）。
    * 这里保持 pith 语义，由本文件负责翻成 pi 的 `{content:[{type:'text'}]}`。
@@ -52,12 +50,24 @@ export interface PiCoreSecurity {
 }
 
 export interface PiCoreAgentOptions {
+  /** Validate canonical local history before replay/summary/effects. Lazy so the
+   * normal no-restriction path does not repeatedly serialize large histories. */
+  assertHistoryAccess?: (history: () => unknown[]) => void;
+  telemetry?: Telemetry;
   models: Models;
   model: PiModel<Api>;
   systemPrompt: string;
   tools: PiCoreToolSpec[];
-  /** 工具轮数上限（对齐 pith 的 maxSteps）。达到后拒绝新工具调用，逼模型基于已有信息作答。 */
+  getTools?: (scope?: ScopeDTO) => Promise<PiCoreToolSpec[]>;
+  /** 工具轮数上限。达到后只允许一次不带工具的最终回答请求。 */
   maxToolTurns?: number;
+  /** 每次模型请求的超时，工具执行和等待审批不计入。 */
+  requestTimeoutMs?: number;
+  /** Conservative input budget, bounded further by the selected model window. */
+  maxContextTokens?: number;
+  apiKey?: string;
+  /** Reuse the core transport's payload compatibility for custom API endpoints. */
+  customEndpoint?: boolean;
   security?: PiCoreSecurity;
   /**
    * `@`-mention 范围钉死：把本轮 scope 预算成一段上下文，作为前置 user 消息压在问题前
@@ -70,7 +80,7 @@ export interface PiCoreAgentOptions {
 export type StreamEvents = {
   onThinking?: (e: { text: string; source: string }) => void;
   onAssistantText?: (e: { text: string; final: boolean }) => void;
-  onToolRound?: (e: { name: string; args: unknown; ok: boolean; preview: string }) => void;
+  onToolRound?: (e: { name: string; args: unknown; ok: boolean; preview: string; result?: unknown }) => void;
   onUsage?: (d: { inputTokens: number; outputTokens: number }) => void;
 };
 
@@ -78,79 +88,166 @@ function truncatePreview(s: string, max = 200): string {
   return s.length > max ? `${s.slice(0, max)}…` : s;
 }
 
-/** pith 工具 → pi AgentTool。JSON Schema 原样当 parameters（C 阶段实测 pi 接受）。 */
-function toAgentTool(spec: PiCoreToolSpec): AgentTool {
+/** Transform JSON text without treating quotes/backslashes as encoded data. */
+function mapText(value: unknown, transform: (text: string) => string): unknown {
+  if (typeof value === 'string') return transform(value);
+  if (Array.isArray(value)) return value.map(item => mapText(item, transform));
+  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, item]) => [transform(key), mapText(item, transform)]));
+  return value;
+}
+
+/** pith tool → pi execution contract; native MCP validation stays in its handler. */
+function toAgentTool(spec: PiCoreToolSpec, security?: PiCoreSecurity, telemetry: Telemetry = noTelemetry,
+  checkAccess?: (extra?: () => unknown[]) => void): AgentTool {
   return {
     name: spec.name,
     label: spec.name,
     description: spec.description,
-    parameters: spec.parameters as unknown as TSchema,
+    // pi's validator coerces native JSON arguments. Use a pass-through schema
+    // internally; streamFn restores the exact model-facing contract below.
+    parameters: (spec.preserveArguments ? {} : spec.parameters) as unknown as TSchema,
     // pith 的工具是共享服务上的串行操作（LibraryService 的内存索引 + index.json 写入），
     // 沿用 pith 的 p-queue(concurrency=1) 语义，不启用 pi 的并行执行。
     executionMode: 'sequential',
-    execute: async (_toolCallId, params, signal) => {
-      const result = await spec.execute(params, signal);
-      return {
-        content: [{ type: 'text', text: JSON.stringify(result) }],
-        details: {},
-      };
+    execute: async (toolCallId, params, signal) => {
+      const span = telemetry.start('tool.call', { tool: spec.name });
+      try {
+        signal?.throwIfAborted();
+        checkAccess?.();
+        const args = security ? mapText(params, text => security.restoreText(text)) : params;
+        const result = await span.within(() => spec.execute(args, signal));
+        if (result && typeof result === 'object' && (result as { ok?: boolean }).ok === false)
+          throw new Error(JSON.stringify(result));
+        try {
+          checkAccess?.(() => [
+            { role: 'assistant', content: '', tool_calls: [{ id: toolCallId, type: 'function', function: { name: spec.name, arguments: JSON.stringify(args) } }] },
+            { role: 'tool', tool_call_id: toolCallId, content: JSON.stringify(result) },
+          ]);
+        } catch { /* The guard aborts the turn. Preserve the completed tool receipt for local audit. */ }
+        span.end('ok');
+        return {
+          content: [{ type: 'text', text: JSON.stringify(result) }],
+          details: {},
+        };
+      } catch (error) { span.end(signal?.aborted ? 'cancelled' : 'error'); throw error; }
     },
   } as AgentTool;
 }
 
 /** 出站脱敏：对 Context 里所有承载文本的字段做 mask（pi 不经 chat.completions，只能在这里收口）。 */
 function maskContext(context: PiContext, security: PiCoreSecurity): PiContext {
+  let changed = false;
+  const mask = (text: string): string => {
+    const clean = security.maskText(text);
+    if (clean !== text) changed = true;
+    return clean;
+  };
   const maskBlocks = (content: unknown): unknown => {
-    if (typeof content === 'string') return security.maskText(content);
+    if (typeof content === 'string') return mask(content);
     if (!Array.isArray(content)) return content;
     return content.map((raw) => {
       const b = raw as { type?: string; text?: string; thinking?: string; arguments?: unknown };
       if (b.type === 'text' && typeof b.text === 'string') {
-        return { ...b, text: security.maskText(b.text) };
+        return { ...b, text: mask(b.text) };
       }
       if (b.type === 'thinking' && typeof b.thinking === 'string') {
-        return { ...b, thinking: security.maskText(b.thinking) };
+        return { ...b, thinking: mask(b.thinking) };
       }
       if (b.type === 'toolCall') {
-        // 工具参数恒为结构化对象；序列化后脱敏再 parse 回来，覆盖嵌套字段。
-        try {
-          return { ...b, arguments: JSON.parse(security.maskText(JSON.stringify(b.arguments ?? {}))) };
-        } catch {
-          return b;
-        }
+        // Restore/mask structured strings, including keys. Never swallow a block rule.
+        return { ...b, arguments: mapText(b.arguments ?? {}, mask) };
       }
       return b;
     });
   };
-  return {
+  const clean = {
     ...context,
-    ...(context.systemPrompt ? { systemPrompt: security.maskText(context.systemPrompt) } : {}),
+    tools: context.tools?.map(tool => ({ ...tool,
+      description: mask(tool.description),
+      parameters: mapText(tool.parameters, mask) as TSchema })),
+    ...(context.systemPrompt ? { systemPrompt: mask(context.systemPrompt) } : {}),
     messages: context.messages.map((m) => ({ ...m, content: maskBlocks(m.content) })) as PiContext['messages'],
   };
+  if (changed) clean.systemPrompt = `${clean.systemPrompt ?? ''}\n\n${MASK_NOTE}`;
+  return clean;
 }
 
 export class PiCoreAgent implements AgentLike {
   private readonly agent: PiAgentCore;
   private turnsThisRun = 0;
+  private tools: PiCoreToolSpec[];
+  private sending = false;
+  private runFailure?: Error;
+  private readonly maxToolTurns: number;
+  private readonly requestTimeoutMs: number;
+  private readonly context: ConversationContext;
+  private readonly maxOutputTokens: number;
+  private currentTurnStart = 0;
+  private summaryRequests = 0;
+  private events: StreamEvents = {};
 
   constructor(private readonly opts: PiCoreAgentOptions) {
+    this.maxToolTurns = opts.maxToolTurns ?? 25;
+    this.requestTimeoutMs = opts.requestTimeoutMs ?? 120_000;
+    this.maxOutputTokens = Math.min(opts.model.maxTokens, 8192, Math.floor(opts.model.contextWindow / 4));
+    this.context = new ConversationContext(Math.min(opts.maxContextTokens ?? DEFAULT_MAX_CONTEXT_TOKENS,
+      opts.model.contextWindow - this.maxOutputTokens - 512), opts.model.id);
+    if (!Number.isSafeInteger(this.maxToolTurns) || this.maxToolTurns <= 0
+      || !Number.isSafeInteger(this.requestTimeoutMs) || this.requestTimeoutMs <= 0)
+      throw new Error('工具轮数和请求超时必须是正整数。');
+    this.tools = opts.tools;
     const security = opts.security;
-    const base = opts.models.streamSimple.bind(opts.models);
     this.agent = new PiAgentCore({
       initialState: {
         systemPrompt: opts.systemPrompt,
         model: opts.model,
-        tools: opts.tools.map(toAgentTool),
+        tools: opts.tools.map(tool => toAgentTool(tool, security, opts.telemetry, extra => this.assertHistoryAccess(extra))),
         messages: [],
       },
       // 出站脱敏的唯一收口点（对应 pith 现有实现里的 client wrap）。
-      streamFn: (model, context, options) =>
-        base(model, security ? maskContext(context, security) : context, options),
+      streamFn: async (model, context, options) => {
+        options?.signal?.throwIfAborted();
+        const finalAttempt = this.turnsThisRun >= this.maxToolTurns;
+        const remaining = this.maxToolTurns - this.turnsThisRun;
+        const budgetNote = finalAttempt
+          ? '已达到工具调用轮数上限。请直接基于已有结果回答；信息不足时说明缺口，不要再调用工具。'
+          : this.turnsThisRun > 0 && remaining <= 3
+            ? `工具调用即将达到上限（还剩 ${remaining} 轮）。优先完成用户已授权的必要操作并核对结果，再给出回答；不要将尚未执行的操作描述为已完成。`
+            : '';
+        const outgoing = { ...context,
+          ...(budgetNote ? { systemPrompt: `${context.systemPrompt ?? ''}\n${budgetNote}` } : {}),
+          tools: finalAttempt ? [] : context.tools?.map(tool => {
+            const spec = this.tools.find(item => item.name === tool.name);
+            return spec?.preserveArguments ? { ...tool, parameters: structuredClone(spec.parameters) as TSchema } : tool;
+          }),
+        };
+        try {
+          this.assertHistoryAccess();
+          const masked = security ? maskContext(outgoing, security) : outgoing;
+          const bounded = await this.context.prepare(masked, this.currentTurnStart, async (request, maxTokens) => {
+            if (++this.summaryRequests > 8) throw new ContextBudgetError('本次资料量过大，已达到自动整理上限。已读取内容和处理记录均已保留；可在此会话继续，或缩小日期与资料范围后再试。');
+            this.events.onThinking?.({ text: '正在整理已读取的资料和处理进度，完成后继续；原始记录会保留。', source: 'context' });
+            const result = await this.request(model, request, { ...options, maxTokens }).result();
+            options?.signal?.throwIfAborted();
+            this.assertHistoryAccess();
+            if (result.stopReason !== 'stop' || result.content.some(block => block.type === 'toolCall'))
+              throw new ContextBudgetError(result.errorMessage || '历史整理未完成，本轮已停止；原消息保留，可重试。');
+            this.events.onUsage?.({ inputTokens: result.usage.input, outputTokens: result.usage.output });
+            return piBlocksText(result.content, 'text');
+          }, options?.signal);
+          return this.request(model, bounded, { ...options, maxTokens: this.maxOutputTokens });
+        } catch (error) {
+          this.runFailure ??= error instanceof Error ? error : new Error(String(error));
+          throw error;
+        }
+      },
       toolExecution: 'sequential',
-      // maxSteps 语义：轮数触顶后拒绝工具调用（reason 会作为工具错误回给模型，逼它作答）。
+      // A provider may still return tool calls when tools is empty. Block all effects.
       beforeToolCall: async () => {
-        const cap = opts.maxToolTurns ?? 0;
-        if (cap > 0 && this.turnsThisRun >= cap) {
+        try { this.assertHistoryAccess(); }
+        catch (error) { return { block: true, reason: (error as Error).message }; }
+        const cap = this.maxToolTurns;
+        if (this.turnsThisRun >= cap) {
           return {
             block: true,
             reason:
@@ -160,7 +257,52 @@ export class PiCoreAgent implements AgentLike {
         }
         return undefined;
       },
+      prepareNextTurnWithContext: ({ message }) => {
+        if (this.turnsThisRun > this.maxToolTurns && message.content.some(block => block.type === 'toolCall')) {
+          this.runFailure = new Error(`已达到工具调用轮数上限（${this.maxToolTurns} 轮），模型未给出最终回答。本轮已停止。`);
+          throw this.runFailure;
+        }
+        return undefined;
+      },
     });
+  }
+
+  private assertHistoryAccess(extra: () => unknown[] = () => []): void {
+    try { this.opts.assertHistoryAccess?.(() => [...this.exportHistory(), ...extra()]); }
+    catch (error) {
+      this.runFailure = error instanceof Error ? error : new Error(String(error));
+      this.context.clear();
+      this.agent.abort();
+      throw this.runFailure;
+    }
+  }
+
+  /** Both summary and answer requests use the same credentials, filter and timer. */
+  private request(model: PiModel<Api>, context: PiContext, options: Parameters<Models['streamSimple']>[2]) {
+    options?.signal?.throwIfAborted();
+    this.assertHistoryAccess();
+    const masked = this.opts.security ? maskContext(context, this.opts.security) : context;
+    if (contextSize(masked) > this.context.inputBudget) throw new ContextBudgetError('请求超过上下文预算，本轮已停止；原消息保留。');
+    const timer = setTimeout(() => {
+      this.runFailure = new Error(`模型请求超时（${this.requestTimeoutMs} ms），本轮已停止。`);
+      this.runFailure.name = 'TimeoutError';
+      this.agent.abort();
+    }, this.requestTimeoutMs);
+    timer.unref();
+    const span = (this.opts.telemetry ?? noTelemetry).start('model.request', { model: model.id });
+    try {
+      const stream = span.within(() => this.opts.models.streamSimple(model, masked, { ...options, timeoutMs: this.requestTimeoutMs,
+        ...(this.opts.apiKey ? { apiKey: this.opts.apiKey } : {}),
+        ...(this.opts.customEndpoint ? { onPayload: stripNonStandardFields } : {}),
+      }));
+      void stream.result().then(message => {
+        clearTimeout(timer);
+        span.end(message.stopReason === 'error' ? 'error' : message.stopReason === 'aborted' ? 'cancelled' : 'ok',
+          { inputTokens: message.usage.input, outputTokens: message.usage.output,
+            cacheReadTokens: message.usage.cacheRead, cacheWriteTokens: message.usage.cacheWrite });
+      }, () => { clearTimeout(timer); span.end(options?.signal?.aborted ? 'cancelled' : 'error'); });
+      return stream;
+    } catch (error) { clearTimeout(timer); span.end('error'); throw error; }
   }
 
   async send(
@@ -172,13 +314,40 @@ export class PiCoreAgent implements AgentLike {
       events?: StreamEvents;
     } = {},
   ): Promise<string> {
+    // Guard before asynchronous tool discovery, which otherwise races another turn.
+    if (this.sending) throw new Error('当前会话正在处理，请等待本轮结束。');
+    this.sending = true;
+    try {
+      return await this.sendTurn(text, opts);
+    } finally {
+      this.sending = false;
+    }
+  }
+
+  private async sendTurn(text: string, opts: { signal?: AbortSignal; scope?: ScopeDTO; events?: StreamEvents }): Promise<string> {
+    opts.signal?.throwIfAborted();
+    this.assertHistoryAccess();
+    const historyMark = this.agent.state.messages.length;
+    this.currentTurnStart = historyMark;
+    if (this.opts.getTools) {
+      const tools = await this.opts.getTools(opts.scope);
+      opts.signal?.throwIfAborted();
+      this.tools = tools;
+      this.agent.state.tools = tools.map(tool => toAgentTool(tool, this.opts.security, this.opts.telemetry, extra => this.assertHistoryAccess(extra)));
+    }
     const events = opts.events ?? {};
+    this.events = events;
+    this.summaryRequests = 0;
     const security = this.opts.security;
     this.turnsThisRun = 0;
+    this.runFailure = undefined;
 
-    // @-mention：先把范围内的上下文作为一条前置 user 消息压进历史（与 pith 内置 Agent 同语义）。
+    // @-mention：先把范围内的上下文作为一条前置 user 消息压进历史。
     if (opts.scope && this.opts.buildScopePreamble) {
-      const preamble = this.opts.buildScopePreamble(text, opts.scope);
+      const span = (this.opts.telemetry ?? noTelemetry).start('context.build');
+      let preamble: string;
+      try { preamble = span.within(() => this.opts.buildScopePreamble!(text, opts.scope!)); span.end('ok'); }
+      catch (error) { span.end('error'); throw error; }
       if (preamble.trim()) {
         this.agent.state.messages = [
           ...this.agent.state.messages,
@@ -191,6 +360,7 @@ export class PiCoreAgent implements AgentLike {
     const completed: string[] = [];
     let restorer = security?.createRestorer();
     let streaming = '';
+    let lastAssistant: AssistantMessage | undefined;
     const pending = new Map<string, { name: string; args: unknown }>();
 
     const emitStreamed = () => {
@@ -199,6 +369,8 @@ export class PiCoreAgent implements AgentLike {
     };
 
     const unsubscribe = this.agent.subscribe((event) => {
+      if (this.runFailure) return;
+      try { this.assertHistoryAccess(); } catch { return; }
       switch (event.type) {
         case 'message_update': {
           const inner = event.assistantMessageEvent;
@@ -212,6 +384,7 @@ export class PiCoreAgent implements AgentLike {
         case 'message_end': {
           const msg = event.message as unknown as AssistantMessage & { role?: string };
           if (msg.role !== 'assistant') break;
+          lastAssistant = msg;
           if (restorer) {
             streaming += restorer.flush();
             restorer = security?.createRestorer();
@@ -246,12 +419,16 @@ export class PiCoreAgent implements AgentLike {
             (event.result as { content?: unknown } | undefined)?.content,
             'text',
           );
+          const restored = security ? security.restoreText(resultText) : resultText;
+          let result: unknown;
+          try { result = JSON.parse(restored); } catch { /* Unstructured tool outputs remain previews. */ }
           events.onToolRound?.({
             name: call?.name ?? event.toolName,
             // pi 的 tool_execution_end 不带 args（只有 start 带）→ 靠 toolCallId 配对拿回
             args: call?.args,
             ok: !event.isError,
-            preview: truncatePreview(security ? security.restoreText(resultText) : resultText),
+            preview: truncatePreview(restored),
+            result,
           });
           break;
         }
@@ -269,10 +446,26 @@ export class PiCoreAgent implements AgentLike {
       unsubscribe();
     }
 
+    // Assigned by stream callbacks while prompt() runs; TS cannot track those writes.
+    const failure = this.runFailure as Error | undefined;
+    if (failure) {
+      // A blocked turn must not poison future requests.
+      if (failure instanceof SecurityBlockError) this.agent.state.messages = this.agent.state.messages.slice(0, historyMark);
+      throw failure;
+    }
+    opts.signal?.throwIfAborted();
+    if (lastAssistant?.stopReason === 'aborted') {
+      const error = new Error(lastAssistant.errorMessage ?? '本轮已取消。');
+      error.name = 'AbortError';
+      throw error;
+    }
     const errorMessage = this.agent.state.errorMessage;
-    const finalText = completed.length ? completed[completed.length - 1] : '';
-    if (!finalText && errorMessage) throw new Error(errorMessage);
-    if (finalText) events.onAssistantText?.({ text: finalText, final: true });
+    if (errorMessage || lastAssistant?.stopReason === 'error') throw new Error(errorMessage ?? '模型请求失败。');
+    const raw = piBlocksText(lastAssistant?.content, 'text');
+    const finalText = security ? security.restoreText(raw) : raw;
+    if (!finalText.trim()) throw new Error('模型未返回最终回答，请重试。');
+    this.assertHistoryAccess();
+    events.onAssistantText?.({ text: finalText, final: true });
     return finalText;
   }
 
@@ -294,7 +487,7 @@ export class PiCoreAgent implements AgentLike {
         copy.tool_calls = (copy.tool_calls as Array<Record<string, unknown>>).map((tc) => {
           const fn = tc.function as Record<string, unknown> | undefined;
           if (!fn || typeof fn.arguments !== 'string') return tc;
-          return { ...tc, function: { ...fn, arguments: security.restoreText(fn.arguments) } };
+          return { ...tc, function: { ...fn, arguments: JSON.stringify(mapText(JSON.parse(fn.arguments), text => security.restoreText(text))) } };
         });
       }
       return copy;
@@ -302,27 +495,34 @@ export class PiCoreAgent implements AgentLike {
   }
 
   restoreHistory(messages: unknown[]): void {
+    this.context.clear();
     const { messages: pi } = toPiMessages(
       messages as Parameters<typeof toPiMessages>[0],
       this.opts.model.id,
     );
-    // system 不回放：systemPrompt 由 Agent 配置自持（与 pith 内置 Agent 同语义）。
+    // system 不回放：systemPrompt 由 Agent 配置自持。
     this.agent.state.messages = pi as never;
   }
 
   reset(): void {
+    this.context.clear();
     this.agent.reset();
     this.agent.state.systemPrompt = this.opts.systemPrompt;
   }
 
+  /** Digest input: conversation text and tool requests, never raw results or thinking. */
   snapshot(): string {
-    return this.exportHistory()
-      .map((raw) => {
-        const m = raw as { role?: string; content?: unknown };
-        if (m.role === 'system' || typeof m.content !== 'string' || !m.content.trim()) return '';
-        return `**${m.role}**: ${m.content}`;
-      })
-      .filter(Boolean)
-      .join('\n\n');
+    this.assertHistoryAccess();
+    const sections: string[] = [];
+    for (const raw of this.exportHistory()) {
+      const message = raw as { role?: string; content?: unknown;
+        tool_calls?: Array<{ function: { name: string; arguments: string } }> };
+      if (message.role !== 'user' && message.role !== 'assistant') continue;
+      if (typeof message.content === 'string' && message.content.trim())
+        sections.push(`## ${message.role === 'user' ? 'User' : 'Assistant'}\n\n${message.content.trim()}`);
+      if (message.role === 'assistant') for (const call of message.tool_calls ?? [])
+        sections.push(`### Tool: ${call.function.name}\n\n\`\`\`json\n${call.function.arguments}\n\`\`\``);
+    }
+    return sections.join('\n\n');
   }
 }

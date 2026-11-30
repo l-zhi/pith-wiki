@@ -1,13 +1,12 @@
 /**
- * `pith-wiki doctor` 的核心扫描逻辑。
+ * Wiki 的只读健康检查。
  *
  * 设计原则：
  *   - **report-only**。不修改任何 entry / 文件系统状态。`--fix` 是单独的后续 issue。
  *   - **独立的文件扫描**。不复用 `LibraryService.scanAll`——那个会**静默跳过**
  *     格式有问题的文件，正好屏蔽了我们最想报的 bug。doctor 走自己的递归扫描，
  *     每个 .md 文件都尝试解析，失败也保留为一条 problem。
- *   - **结构化 + 人类双形态**。`runDoctor` 返回 `DoctorReport` 对象，CLI 层决定
- *     输出 chalk 着色文本还是 JSON。tests 直接 assert on report 对象，与展示解耦。
+ *   - **结构化报告**。`runDoctor` 返回 `DoctorReport` 对象，与展示解耦。
  *
  * 五种 check（与 issue #24 的 acceptance criteria 对齐）：
  *   1. `frontmatter`        ── YAML 解析失败 或 `EntrySchema` 校验失败
@@ -18,8 +17,8 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import matter from 'gray-matter';
-import chalk from 'chalk';
+import type matter from 'gray-matter';
+import { parseFrontmatter } from '../frontmatter.js';
 import { EntrySchema, type Entry } from './types.js';
 import { resolveSafePath, SafetyError } from '../tools/safety.js';
 
@@ -333,7 +332,7 @@ function walk(dir: string, collection: string, out: ScannedFile[]): void {
 function tryParseEntry(sf: ScannedFile): ParseResult {
   let fm: matter.GrayMatterFile<string>;
   try {
-    fm = matter(sf.rawText);
+    fm = parseFrontmatter(sf.rawText);
   } catch (err) {
     return {
       kind: 'fail',
@@ -379,66 +378,7 @@ function tryParseEntry(sf: ScannedFile): ParseResult {
   };
 }
 
-// ── formatters ───────────────────────────────────────────────────────────
-
-/**
- * 人类可读的终端输出（chalk 着色，非 TTY 自动降级为无色）。
- *
- * 结构：summary 行 → 按 check 分组 → 每条 problem 三行（severity+id+msg / file / fix）。
- * 排序按 ALL_CHECKS 的顺序，让 frontmatter 类硬错误总在最前面。
- */
-export function formatDoctorReportHuman(report: DoctorReport): string {
-  const lines: string[] = [];
-  const { summary, problems } = report;
-
-  if (summary.problemsFound === 0) {
-    lines.push(chalk.green('✓ wiki is clean'));
-    lines.push(chalk.gray(`  scanned ${summary.entriesScanned} entries; no problems found.`));
-    return lines.join('\n');
-  }
-
-  lines.push(
-    chalk.yellow(
-      `⚠ found ${summary.problemsFound} problem${
-        summary.problemsFound === 1 ? '' : 's'
-      } across ${summary.entriesScanned} entries:`,
-    ),
-  );
-  lines.push(
-    chalk.gray(
-      `  ${summary.bySeverity.error} error${
-        summary.bySeverity.error === 1 ? '' : 's'
-      }, ${summary.bySeverity.warning} warning${summary.bySeverity.warning === 1 ? '' : 's'}`,
-    ),
-  );
-  lines.push('');
-
-  const byCheck = new Map<DoctorCheck, DoctorProblem[]>();
-  for (const p of problems) {
-    const list = byCheck.get(p.check) ?? [];
-    list.push(p);
-    byCheck.set(p.check, list);
-  }
-
-  for (const check of ALL_CHECKS) {
-    const group = byCheck.get(check);
-    if (!group?.length) continue;
-    lines.push(
-      chalk.bold(`[${check}]  ${group.length} issue${group.length === 1 ? '' : 's'}`),
-    );
-    for (const p of group) {
-      const severityTag = p.severity === 'error' ? chalk.red('error') : chalk.yellow('warn');
-      const idTag = p.entryId ? chalk.cyan(p.entryId) : chalk.gray('(unparseable)');
-      lines.push(`  ${severityTag}  ${idTag}  ${p.message}`);
-      lines.push(`    ${chalk.gray('file:')} ${p.filePath}`);
-      lines.push(`    ${chalk.gray('fix:')}  ${p.suggestion}`);
-      lines.push('');
-    }
-  }
-  return lines.join('\n').trimEnd();
-}
-
-/** JSON.stringify 兜底入口，给 `--json` flag 用。schema 见 DoctorReport / DoctorProblem。 */
+/** 结构化报告的 JSON 序列化入口，schema 见 DoctorReport / DoctorProblem。 */
 export function formatDoctorReportJSON(report: DoctorReport): string {
   return JSON.stringify(report, null, 2);
 }

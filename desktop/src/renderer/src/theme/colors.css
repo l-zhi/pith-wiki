@@ -72,12 +72,12 @@
      selected) but well below the old 0.28, which read as a hard highlight. */
   --selection: rgba(225, 29, 42, 0.16);
 
-  /* ---- Status (domain semantics carried over from the TUI) ---- */
-  --status-ready: var(--apple-amber);
-  --status-done: var(--apple-amber);
+  /* Status foregrounds remain readable on their softly tinted backgrounds. */
+  --status-ready: #8a5700;
+  --status-done: #8a5700;
   --status-watch: var(--apple-plum);
   --status-system: var(--apple-plum);
-  --status-running: var(--apple-orange);
+  --status-running: #9c4600;
   --status-pending: var(--gray-500);
   --status-dead: var(--apple-red);
   --status-error: var(--apple-red);
@@ -139,7 +139,7 @@
   --text-secondary: #aeaeb2;
   --text-tertiary: #8e8e93;
   --text-quaternary: #636366;
-  --text-on-accent: #ffffff;
+  --text-on-accent: #18181b;
 
   --separator: rgba(255, 255, 255, 0.10);
   --separator-strong: rgba(255, 255, 255, 0.16);
@@ -150,6 +150,12 @@
   --accent-soft: rgba(255, 82, 71, 0.22);
   --accent-ring: rgba(255, 82, 71, 0.45);
   --selection: rgba(255, 82, 71, 0.24);
+
+  --status-ready: var(--apple-amber);
+  --status-done: var(--apple-amber);
+  --status-running: var(--apple-orange);
+  --status-dead: #ff7b86;
+  --status-error: #ff7b86;
 
   --status-done-soft: rgba(234, 176, 74, 0.20);
   --status-watch-soft: rgba(215, 139, 190, 0.20);

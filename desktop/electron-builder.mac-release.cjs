@@ -4,6 +4,7 @@ const { identity: _unsignedIdentity, ...mac } = build.mac;
 
 module.exports = {
   ...build,
+  extraMetadata: { ...build.extraMetadata, pithReleaseChannel: 'stable' },
   mac: {
     ...mac,
     type: 'distribution',

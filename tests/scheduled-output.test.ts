@@ -40,6 +40,14 @@ function context(): ToolContext {
 }
 
 describe('scheduled output', () => {
+  it('rejects an output collection that escapes the library before writing', async () => {
+    const ctx = context();
+    ctx.config.digestCollection = '../escaped';
+    expect(await writeFileTool.handler({ path: 'report.md', content: 'x' }, ctx)).toMatchObject({ ok: false });
+    expect(() => new ScheduledOutputArchive(library, task, '../escaped')).toThrow();
+    expect(fs.existsSync(path.join(dir, '../escaped/report.md'))).toBe(false);
+  });
+
   it('native write_file confines legacy and relative paths to the task folder; rejects traversal', async () => {
     for (const input of [
       '2026-09-04.md',
@@ -106,14 +114,62 @@ describe('scheduled output', () => {
     expect(library.get('2026-09-03')?.content).toContain('系统思考');
   });
 
-  it('migration preserves entry ids and both files when the target name already exists', () => {
-    write('日报/report.md', '# 已有归档');
-    const file = write('report.md', '# 另一份日报');
-    library.rebuildIndex();
+  it('historical registration preserves exact paths, Markdown bytes and malformed files across repeated runs', () => {
+    const target = write('日报/report.md', '# 已有归档');
+    const file = write('report.md', '---\nid: old-report\ncustom: {keep: true}\n---\n\n# 另一份日报\n  保留空格\n');
+    const broken = write('broken.md', '---\nbroken: [\n---\nOriginal content');
+    const before = [target, file, broken].map(f => fs.readFileSync(f));
     const archive = new ScheduledOutputArchive(library, task);
-    archive.archiveFiles([file]);
-    expect(fs.readFileSync(path.join(dir, 'output/日报/report.md'), 'utf8')).toBe('# 已有归档');
-    expect(library.list('output')).toHaveLength(2);
+    const first = archive.archiveFiles([target, file, broken]);
+    const second = new ScheduledOutputArchive(library, task).archiveFiles([target, file, broken]);
+    expect(first.paths).toEqual([target, file, broken]);
+    expect(first.moved.size).toBe(0);
+    expect(second).toEqual(first);
+    expect([target, file, broken].map(f => fs.readFileSync(f))).toEqual(before);
+    expect(library.get('old-report')?.wikiPath).toBe('output/report.md');
+    expect(library.inspect().issues.some(i => i.path === 'output/broken.md')).toBe(true);
+  });
+
+  it('task completion never reserializes existing output, even when another writer changed it', () => {
+    const file = write('日报/existing.md', '# Original');
+    const archive = new ScheduledOutputArchive(library, task);
+    const changed = '---\nunknown: keep\n---\n# 手工修改\n  双空格\n';
+    fs.writeFileSync(file, changed);
+    archive.finish('本轮完成', [file]);
+    expect(fs.readFileSync(file, 'utf8')).toBe(changed);
+    expect(library.get('existing')?.scheduledTaskId).toBeUndefined();
+  });
+
+  it('repeated completion of one archive returns the same outputs without creating extra versions', () => {
+    const archive = new ScheduledOutputArchive(library, task);
+    const first = archive.finish('保留答复', [], 'report');
+    const before = fs.readdirSync(path.join(dir, 'output/日报'));
+    expect(archive.finish('保留答复', [], 'report')).toEqual(first);
+    expect(fs.readdirSync(path.join(dir, 'output/日报'))).toEqual(before);
+  });
+
+  it('uses the configured output collection for writes, task routing and indexing', async () => {
+    const ctx = context();
+    ctx.config.digestCollection = '成果';
+    const archive = new ScheduledOutputArchive(library, task, '成果');
+    const result = await writeFileTool.handler({ path: '成果/report.md', content: '# 自定义输出' }, ctx);
+    expect(result).toMatchObject({ ok: true, path: path.join(dir, '成果/日报/report.md') });
+    archive.finish('完成');
+    expect(library.list('成果')).toMatchObject([{ title: '自定义输出', scheduledTaskId: 'daily' }]);
+    expect(fs.existsSync(path.join(dir, 'output'))).toBe(false);
+  });
+
+  it('historical registration rejects transcripts, hidden caches, symlinks and outside paths', () => {
+    const source = write('report.md', '# Report');
+    const transcript = write('transcripts/session.md', '# transcript');
+    const cache = write('.cache/original.md', 'source');
+    const link = path.join(dir, 'output/link.md');
+    fs.symlinkSync(source, link);
+    const archive = new ScheduledOutputArchive(library, task);
+    for (const file of [transcript, cache, link, path.join(dir, '../outside.md')]) {
+      expect(() => archive.archiveFiles([file])).toThrow();
+    }
+    expect(fs.readFileSync(source, 'utf8')).toBe('# Report');
   });
 
   it('archives only changed output and excludes transcripts and symlinks', () => {

@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { ToolDef } from './index.js';
+import { resolveRetrievalScope, toolSourceDocuments } from './wikiSources.js';
 
 const params = z.object({
   query: z.string().describe('Natural-language question to find related entries for.'),
@@ -13,9 +14,15 @@ export const wikiQueryTool: ToolDef<typeof params> = {
   parameters: params,
   handler: async (args, ctx) => {
     // ctx.scope 来自本轮 `@`-mention（Agent 注入）；有则收窄召回，无则整库。
-    const result = ctx.assembler.query(args.query, args.max_tokens, ctx.scope);
+    ctx.signal?.throwIfAborted();
+    ctx.library.refreshIfStale();
+    const result = ctx.assembler.query(args.query, args.max_tokens, resolveRetrievalScope(ctx));
+    const sources = toolSourceDocuments(ctx);
     return {
       ok: true,
+      source_documents_available: sources.documents.length,
+      source_warning: sources.warning,
+      ...(sources.documents.length ? { source_hint: 'These admitted originals do not have Wikis and are not in this scored digest. Use wiki_list to browse or wiki_grep to search their text, then wiki_read_source(source_job_id).' } : {}),
       context: result.context,
       // 兼容字段：旧调用方 / 用户调试时只想要 id 列表
       referenced_entries: result.referencedEntries,

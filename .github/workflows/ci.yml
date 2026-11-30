@@ -49,8 +49,36 @@ jobs:
         run: npm run build
 
       - name: Build desktop
-        if: matrix.os == 'ubuntu-latest' && matrix.node == '22'
+        if: matrix.node == '22'
         run: npm run build --prefix desktop
 
-      - name: Smoke check CLI
-        run: node dist/bin/pith-wiki.js --help
+      - name: Smoke check read-only MCP server
+        run: node scripts/smoke-mcp.mjs
+
+      - name: Rehearse writable legacy profile upgrade
+        if: matrix.node == '22'
+        run: node scripts/smoke-upgrade.mjs
+
+      - name: Rehearse desktop schedule editing and restart
+        if: matrix.os == 'macos-latest' && matrix.node == '22'
+        run: node scripts/smoke-recovery.mjs --desktop --write-schedules
+
+      - name: Rehearse desktop task controls and restart
+        if: matrix.os == 'macos-latest' && matrix.node == '22'
+        run: node scripts/smoke-recovery.mjs --desktop --write-tasks
+
+      - name: Rehearse desktop Wiki editing and restart
+        if: matrix.os == 'macos-latest' && matrix.node == '22'
+        run: node scripts/smoke-recovery.mjs --desktop --write-wiki
+
+      - name: Rehearse desktop session keyboard actions and restart
+        if: matrix.os == 'macos-latest' && matrix.node == '22'
+        run: node scripts/smoke-recovery.mjs --desktop --write-sessions
+
+      - name: Rehearse desktop settings persistence and restart
+        if: matrix.os == 'macos-latest' && matrix.node == '22'
+        run: node scripts/smoke-recovery.mjs --desktop --write-settings
+
+      - name: Check production layouts and status contrast
+        if: matrix.os == 'macos-latest' && matrix.node == '22'
+        run: node scripts/smoke-recovery.mjs --desktop --visual-output "$RUNNER_TEMP/pith-ui-review"

@@ -53,3 +53,15 @@ describe('resolveDatePlaceholders', () => {
     expect(hasDatePlaceholder('${FOO}')).toBe(false);
   });
 });
+
+describe('declared schedule time zone', () => {
+  it('uses the task date across UTC midnight rather than the computer date', () => {
+    const base = new Date('2026-11-10T23:30:00Z');
+    expect(resolveDatePlaceholders('${yyyy-mm-dd} / ${yyyy-mm-dd -1}', base, 'Asia/Shanghai')).toBe('2026-11-11 / 2026-11-10');
+    expect(resolveDatePlaceholders('${yyyy-mm-dd}', base, 'America/New_York')).toBe('2026-11-10');
+  });
+  it('applies date offsets across DST and year boundaries', () => {
+    expect(resolveDatePlaceholders('${yyyy-mm-dd -1}', new Date('2026-03-09T04:30:00Z'), 'America/New_York')).toBe('2026-03-08');
+    expect(resolveDatePlaceholders('${yyyy-mm-dd -1}', new Date('2026-01-01T00:30:00Z'), 'Asia/Shanghai')).toBe('2025-12-31');
+  });
+});

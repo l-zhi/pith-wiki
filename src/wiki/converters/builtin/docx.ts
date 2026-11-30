@@ -25,8 +25,10 @@ export const docxMammothConverter: Converter = {
   version: '1',
   priority: 0,
   extensions: ['.docx'],
-  async convert({ bytes }) {
+  async convert({ bytes }, { signal }) {
+    signal?.throwIfAborted();
     const result = await mammothExt.convertToMarkdown({ buffer: bytes });
+    signal?.throwIfAborted();
     const warnings = result.messages
       .filter((m) => m.type === 'warning' || m.type === 'error')
       .map((m) => m.message);

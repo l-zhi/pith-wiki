@@ -16,7 +16,7 @@ import type {
   ScheduleRunDTO,
   ScheduleSavePayload,
 } from '../../../shared/protocol';
-import { resolveDatePlaceholders, hasDatePlaceholder } from '../../../shared/placeholders';
+import { resolveDatePlaceholders } from '../../../shared/placeholders';
 
 /**
  * 定时任务视图（PRD-schedule）：日历（未来触发点 + 历史 run 叠加）+ 任务列表 +
@@ -52,26 +52,44 @@ const statusLabelKey = {
 export function Schedule() {
   const { t, i18n } = useTranslation();
   const schedule = useStore((s) => s.schedule);
+  const loading = useStore((s) => s.scheduleLoading);
+  const loadError = useStore((s) => s.scheduleError);
   const loadSchedule = useStore((s) => s.loadSchedule);
   const createSchedule = useStore((s) => s.createSchedule);
   const updateSchedule = useStore((s) => s.updateSchedule);
   const deleteSchedule = useStore((s) => s.deleteSchedule);
   const runNow = useStore((s) => s.runScheduleNow);
+  const [actionError, setActionError] = React.useState('');
+  const [pendingId, setPendingId] = React.useState<string | null>(null);
+  const pending = React.useRef(false);
+  const perform = async (id: string, action: () => Promise<void>) => {
+    if (pending.current) return;
+    pending.current = true;
+    setPendingId(id);
+    setActionError('');
+    try { await action(); } catch (error) { setActionError((error as Error).message); }
+    finally { pending.current = false; setPendingId(null); }
+  };
 
   const [editing, setEditing] = React.useState<ScheduledTaskDTO | 'new' | null>(null);
   const [prefillAt, setPrefillAt] = React.useState<string | undefined>(undefined);
+  const [view, setView] = React.useState(() => {
+    const n = new Date();
+    return new Date(n.getFullYear(), n.getMonth(), 1);
+  });
 
   React.useEffect(() => {
-    void loadSchedule();
-  }, [loadSchedule]);
+    void loadSchedule(`${view.getFullYear()}-${pad(view.getMonth() + 1)}`);
+  }, [loadSchedule, view]);
 
   const openNew = (at?: string) => {
+    if (pending.current) return;
     setPrefillAt(at);
     setEditing('new');
   };
 
   return (
-    <div
+    <div className="pith-schedule"
       style={{
         height: '100%',
         display: 'flex',
@@ -101,6 +119,7 @@ export function Schedule() {
             variant="primary"
             size="sm"
             iconLeft={<Plus size={14} />}
+            disabled={pendingId !== null}
             onClick={() => openNew()}
           >
             {t('schedule.newTask')}
@@ -109,36 +128,16 @@ export function Schedule() {
       </div>
 
       <div style={{ flex: 1, overflowY: 'auto' }}>
-        <div
-          style={{
-            maxWidth: 880,
-            margin: '0 auto',
-            padding: '28px 36px 64px',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 'var(--space-5)',
-          }}
-        >
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-            <h1
-              style={{
-                margin: 0,
-                fontSize: 'var(--text-title-1)',
-                fontWeight: 700,
-                letterSpacing: 'var(--tracking-tight)',
-                color: 'var(--text-primary)',
-              }}
-            >
-              {t('schedule.title')}
-            </h1>
-            <span style={{ fontSize: 'var(--text-subhead)', color: 'var(--text-tertiary)' }}>
-              {t('schedule.subtitle')}
-            </span>
-          </div>
+        <div className="schedule-content">
+          {actionError && <p role="alert" style={{ color: 'var(--status-dead)' }}>{actionError}</p>}
+          {loadError && <div role="alert">
+            <p>{t('schedule.loadFailed')} {loadError}</p>
+            <Button disabled={loading} onClick={() => void loadSchedule()}>{t('schedule.retry')}</Button>
+          </div>}
+          {loading && <p role="status">{t('schedule.loading')}</p>}
+          <CalendarPanel tasks={schedule} locale={i18n.language} onPickDay={openNew} view={view} onViewChange={setView} />
 
-          <CalendarPanel tasks={schedule} locale={i18n.language} onPickDay={openNew} />
-
-          {schedule.length === 0 ? (
+          {schedule.length === 0 && !loading && !loadError ? (
             <div
               style={{
                 padding: '40px 0',
@@ -155,14 +154,15 @@ export function Schedule() {
                 <TaskRow
                   key={task.id}
                   task={task}
+                  busy={pendingId !== null}
                   locale={i18n.language}
                   onEdit={() => setEditing(task)}
                   onDelete={() => {
                     if (window.confirm(t('schedule.confirmDelete', { name: task.title })))
-                      void deleteSchedule(task.id);
+                      void perform(task.id, () => deleteSchedule(task.id));
                   }}
-                  onRunNow={() => void runNow(task.id)}
-                  onToggle={(enabled) => void updateSchedule(task.id, toPayload(task, { enabled }))}
+                  onRunNow={() => void perform(task.id, () => runNow(task.id))}
+                  onToggle={(enabled) => void perform(task.id, () => updateSchedule(task.id, toPayload(task, { enabled })))}
                 />
               ))}
             </div>
@@ -192,179 +192,105 @@ export function Schedule() {
 
 /* ───────── 月历 ───────── */
 
-function CalendarPanel({
-  tasks,
-  locale,
-  onPickDay,
-}: {
+export function CalendarPanel({ tasks, locale, onPickDay, view, onViewChange }: {
   tasks: ScheduledTaskDTO[];
   locale: string;
   onPickDay: (atLocal: string) => void;
+  view: Date;
+  onViewChange: (view: Date) => void;
 }) {
   const { t } = useTranslation();
   const selectSession = useStore((s) => s.selectSession);
   const setNav = useStore((s) => s.setNav);
-  const [view, setView] = React.useState(() => {
-    const n = new Date();
-    return new Date(n.getFullYear(), n.getMonth(), 1);
+  const [selected, setSelected] = React.useState(() => {
+    const now = new Date();
+    return now.getFullYear() === view.getFullYear() && now.getMonth() === view.getMonth() ? now : view;
   });
-
-  // 收集每天的标记：未来触发（FUTURE_TONE）+ 历史 run（按状态色，带 sessionId）
   const marks = React.useMemo(() => {
-    const map = new Map<string, { tone: string; sessionId?: string; label: string }[]>();
-    const add = (iso: string, tone: string, label: string, sessionId?: string) => {
-      const d = new Date(iso);
-      const k = dayKey(d);
+    type Mark = { id: string; tone: string; sessionId?: string; title: string; status: string; at: string };
+    const map = new Map<string, Mark[]>();
+    const add = (mark: Mark) => {
+      const k = dayKey(new Date(mark.at));
       const arr = map.get(k) ?? [];
-      arr.push({ tone, sessionId, label });
+      arr.push(mark);
       map.set(k, arr);
     };
     for (const task of tasks) {
-      for (const f of task.upcomingFires)
-        add(f, FUTURE_TONE, `${task.title} · ${fmtTime(f, locale)}`);
-      for (const r of task.runs) {
-        if (r.sessionId)
-          add(r.firedAt, statusTone[r.status], `${task.title} · ${r.status}`, r.sessionId);
-        else add(r.firedAt, statusTone[r.status], `${task.title} · ${r.status}`);
-      }
+      for (const at of task.upcomingFires)
+        add({ id: `${task.id}-future-${at}`, at, tone: FUTURE_TONE, title: task.title, status: t('schedule.upcoming') });
+      for (const r of task.runs)
+        add({ id: `${task.id}-${r.runId}`, at: r.firedAt, tone: r.verifiedAt ? statusTone.ok : statusTone[r.status], title: task.title,
+          status: r.verifiedAt ? t('schedule.verified') : t(statusLabelKey[r.status]), sessionId: r.sessionId });
     }
+    for (const arr of map.values()) arr.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
     return map;
-  }, [tasks, locale]);
-
+  }, [tasks, t]);
   const monthLabel = view.toLocaleDateString(locale, { year: 'numeric', month: 'long' });
   const cells = monthCells(view);
-  const weekdayFmt = new Intl.DateTimeFormat(locale, { weekday: 'short' });
-  const weekdays = Array.from({ length: 7 }, (_, i) => weekdayFmt.format(new Date(2024, 5, 2 + i))); // 2024-06-02 is Sunday
+  // Only render the weeks that contain this month; overflow dates remain selectable.
+  while (cells.length > 28 && cells.slice(-7).every(cell => !cell.inMonth)) cells.splice(-7);
+  const weekdays = Array.from({ length: 7 }, (_, i) => new Date(2024, 5, 2 + i).toLocaleDateString(locale, { weekday: 'short' }));
   const today = dayKey(new Date());
-
+  const chosen = dayKey(selected);
+  const agenda = marks.get(chosen) ?? [];
+  const pickDate = (date: Date) => {
+    setSelected(date);
+    if (date.getFullYear() !== view.getFullYear() || date.getMonth() !== view.getMonth())
+      onViewChange(new Date(date.getFullYear(), date.getMonth(), 1));
+  };
+  const moveMonth = (offset: number) => {
+    const next = new Date(view.getFullYear(), view.getMonth() + offset, 1);
+    setSelected(next);
+    onViewChange(next);
+  };
   return (
-    <Card style={{ padding: 16 }}>
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          marginBottom: 12,
-        }}
-      >
-        <span
-          style={{
-            fontSize: 'var(--text-callout)',
-            fontWeight: 600,
-            color: 'var(--text-primary)',
-            textTransform: 'capitalize',
-          }}
-        >
-          {monthLabel}
-        </span>
-        <div style={{ display: 'flex', gap: 4 }}>
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => setView(new Date(view.getFullYear(), view.getMonth() - 1, 1))}
-          >
-            <ChevronLeft size={15} />
-          </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => setView(new Date(new Date().getFullYear(), new Date().getMonth(), 1))}
-          >
-            {t('time.now')}
-          </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => setView(new Date(view.getFullYear(), view.getMonth() + 1, 1))}
-          >
-            <ChevronRight size={15} />
-          </Button>
+    <section className="schedule-calendar" aria-label={t('schedule.calendarTitle')}>
+      <header className="sc-header">
+        <div><span className="sc-eyebrow">{t('schedule.calendarTitle')}</span><h2>{monthLabel}</h2></div>
+        <div className="sc-navigation">
+          <Button variant="ghost" size="sm" aria-label={t('schedule.previousMonth')} onClick={() => moveMonth(-1)}><ChevronLeft size={17}/></Button>
+          <Button variant="secondary" size="sm" onClick={() => pickDate(new Date())}>{t('schedule.today')}</Button>
+          <Button variant="ghost" size="sm" aria-label={t('schedule.nextMonth')} onClick={() => moveMonth(1)}><ChevronRight size={17}/></Button>
         </div>
-      </div>
-
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(7, 1fr)', gap: 4 }}>
-        {weekdays.map((w) => (
-          <div
-            key={w}
-            style={{
-              textAlign: 'center',
-              fontSize: 'var(--text-caption)',
-              color: 'var(--text-tertiary)',
-              padding: '2px 0',
-            }}
-          >
-            {w}
+      </header>
+      <div className="sc-layout">
+        <div className="sc-month">
+          <div className="sc-weekdays">{weekdays.map((w, i) => <span key={w} className={i === 0 || i === 6 ? 'weekend' : ''}>{w}</span>)}</div>
+          <div className="sc-grid">{cells.map(cell => {
+            const key = dayKey(cell.date);
+            const events = marks.get(key) ?? [];
+            return <button key={key} type="button"
+              className={['sc-day', !cell.inMonth && 'outside', key === today && 'today', key === chosen && 'selected'].filter(Boolean).join(' ')}
+              aria-label={cell.date.toLocaleDateString(locale, { dateStyle: 'full' })}
+              aria-current={key === today ? 'date' : undefined} aria-pressed={key === chosen}
+              onClick={() => pickDate(cell.date)}
+              title={events.map(m => `${fmtTime(m.at, locale)} ${m.title} · ${m.status}`).join('\n')}>
+              <span className="sc-date">{cell.date.getDate()}</span>
+              {events.slice(0, 1).map(m => <span key={m.id} className="sc-event" style={{ borderColor: m.tone }}><span>{m.title}</span></span>)}
+              {events.length > 1 && <span className="sc-more">{t('schedule.moreEvents', { count: events.length - 1 })}</span>}
+            </button>;
+          })}</div>
+        </div>
+        <aside className="sc-agenda" aria-label={t('schedule.dayAgenda')}>
+          <header><span className="sc-eyebrow">{t('schedule.dayAgenda')}</span><h3>{selected.toLocaleDateString(locale, { month: 'long', day: 'numeric' })}
+            {chosen === today && <span className="sc-today-label">{t('schedule.today')}</span>}</h3>
+            <p>{selected.toLocaleDateString(locale, { weekday: 'long' })} · {systemTz()}</p>
+          </header>
+          <div className="sc-agenda-list" aria-live="polite">
+            {agenda.length ? agenda.map(m => <article className="sc-agenda-item" key={m.id} style={{ borderLeftColor: m.tone }}>
+              <div className="sc-agenda-time"><time dateTime={m.at}>{fmtTime(m.at, locale)}</time><span style={{ color: m.tone }}>{m.status}</span></div>
+              <strong>{m.title}</strong>
+              {m.sessionId && <button type="button" onClick={() => { void selectSession(m.sessionId!); setNav('chat'); }}>{t('schedule.openRun')}<ChevronRight size={13}/></button>}
+            </article>) : <div className="sc-agenda-empty"><CalendarClock size={28} strokeWidth={1.4}/><strong>{t('schedule.noDayEvents')}</strong><span>{t('schedule.pickAnotherDay')}</span></div>}
           </div>
-        ))}
-        {cells.map((cell) => {
-          const k = dayKey(cell.date);
-          const dayMarks = marks.get(k) ?? [];
-          return (
-            <button
-              key={k}
-              type="button"
-              onClick={() =>
-                onPickDay(
-                  `${k.split('-')[0]}-${pad(cell.date.getMonth() + 1)}-${pad(cell.date.getDate())}T09:00`,
-                )
-              }
-              title={dayMarks.map((m) => m.label).join('\n')}
-              style={{
-                minHeight: 56,
-                border: 'none',
-                cursor: 'pointer',
-                textAlign: 'left',
-                padding: 6,
-                borderRadius: 'var(--radius-sm)',
-                background: k === today ? 'var(--surface-hover)' : 'transparent',
-                opacity: cell.inMonth ? 1 : 0.35,
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 4,
-              }}
-            >
-              <span
-                style={{
-                  fontSize: 'var(--text-caption)',
-                  color: k === today ? 'var(--text-primary)' : 'var(--text-secondary)',
-                  fontWeight: k === today ? 700 : 400,
-                }}
-              >
-                {cell.date.getDate()}
-              </span>
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 3 }}>
-                {dayMarks.slice(0, 6).map((m, i) => (
-                  <span
-                    key={i}
-                    onClick={(e) => {
-                      if (!m.sessionId) return;
-                      e.stopPropagation();
-                      void selectSession(m.sessionId);
-                      setNav('chat');
-                    }}
-                    style={{
-                      width: 7,
-                      height: 7,
-                      borderRadius: '50%',
-                      background: m.tone,
-                      cursor: m.sessionId ? 'pointer' : 'default',
-                    }}
-                  />
-                ))}
-              </div>
-            </button>
-          );
-        })}
+          <Button variant="secondary" size="sm" iconLeft={<Plus size={14}/>} onClick={() => onPickDay(`${selected.getFullYear()}-${pad(selected.getMonth() + 1)}-${pad(selected.getDate())}T09:00`)}>{t('schedule.createOnDay')}</Button>
+        </aside>
       </div>
-
-      <div style={{ display: 'flex', gap: 14, marginTop: 12, flexWrap: 'wrap' }}>
-        <Legend tone={FUTURE_TONE} label={t('schedule.nextFire')} />
-        <Legend tone={statusTone.ok} label={t('schedule.statusOk')} />
-        <Legend tone={statusTone.failed} label={t('schedule.statusFailed')} />
-        <Legend tone={statusTone.catchUp} label={t('schedule.statusCatchUp')} />
-        <Legend tone={statusTone.skipped} label={t('schedule.statusSkipped')} />
-      </div>
-    </Card>
+      <footer className="sc-footer">
+        <div className="sc-legend"><Legend tone={FUTURE_TONE} label={t('schedule.upcoming')}/><Legend tone={statusTone.ok} label={t('schedule.statusOk')}/><Legend tone={statusTone.failed} label={t('schedule.statusFailed')}/><Legend tone={statusTone.catchUp} label={t('schedule.statusCatchUp')}/><Legend tone={statusTone.skipped} label={t('schedule.statusSkipped')}/></div>
+        <details><summary>{t('schedule.calendarHelp')}</summary><p>{t('schedule.calendarHint')}</p></details>
+      </footer>
+    </section>
   );
 }
 
@@ -376,7 +302,8 @@ function Legend({ tone, label }: { tone: string; label: string }) {
         alignItems: 'center',
         gap: 5,
         fontSize: 'var(--text-caption)',
-        color: 'var(--text-tertiary)',
+        color: 'var(--text-secondary)',
+        lineHeight: 1.6,
       }}
     >
       <span style={{ width: 7, height: 7, borderRadius: '50%', background: tone }} />
@@ -389,6 +316,7 @@ function Legend({ tone, label }: { tone: string; label: string }) {
 
 function TaskRow({
   task,
+  busy,
   locale,
   onEdit,
   onDelete,
@@ -396,6 +324,7 @@ function TaskRow({
   onToggle,
 }: {
   task: ScheduledTaskDTO;
+  busy: boolean;
   locale: string;
   onEdit: () => void;
   onDelete: () => void;
@@ -434,7 +363,7 @@ function TaskRow({
           >
             {task.schedule.kind === 'once'
               ? `${t('schedule.once')} · ${new Date(task.schedule.at).toLocaleString(locale)}`
-              : `${describeCron(task.schedule.expr, locale)} · ${task.schedule.tz}`}
+              : `${describeCron(task.schedule.expr, locale)} · ${task.timeZonePreview?.effectiveTimeZone ?? task.schedule.tz}`}
           </div>
           <div
             style={{ fontSize: 'var(--text-caption)', color: 'var(--text-tertiary)', marginTop: 4 }}
@@ -444,21 +373,21 @@ function TaskRow({
             {task.runCount > 0 && (
               <>
                 {'  ·  '}
-                <button type="button" onClick={() => setOpen((o) => !o)} style={linkBtn}>
+                <button type="button" aria-expanded={open} onClick={() => setOpen((o) => !o)} style={linkBtn}>
                   {t('schedule.runHistory')} ({task.runCount})
                 </button>
               </>
             )}
           </div>
         </div>
-        <Switch checked={task.enabled} onChange={onToggle} />
+        <Switch label={`${t('schedule.enabled')} · ${task.title}`} checked={task.enabled} disabled={busy} onChange={onToggle} />
       </div>
 
       <div style={{ display: 'flex', gap: 6, marginTop: 12 }}>
-        <Button variant="secondary" size="sm" iconLeft={<Play size={13} />} onClick={onRunNow}>
+        <Button variant="secondary" size="sm" disabled={busy} iconLeft={<Play size={13} />} onClick={onRunNow}>
           {t('schedule.runNow')}
         </Button>
-        <Button variant="ghost" size="sm" iconLeft={<Pencil size={13} />} onClick={onEdit}>
+        <Button variant="ghost" size="sm" disabled={busy} iconLeft={<Pencil size={13} />} onClick={onEdit}>
           {t('schedule.edit')}
         </Button>
         <Button
@@ -466,6 +395,7 @@ function TaskRow({
           size="sm"
           iconLeft={<Trash2 size={13} />}
           onClick={onDelete}
+          disabled={busy}
           style={{ color: 'var(--status-dead)' }}
         >
           {t('schedule.delete')}
@@ -510,7 +440,7 @@ function TaskRow({
               <span style={{ color: 'var(--text-secondary)' }}>
                 {fmtDateTime(r.firedAt, locale)}
               </span>
-              <span style={{ color: 'var(--text-tertiary)' }}>{t(statusLabelKey[r.status])}</span>
+              <span style={{ color: 'var(--text-tertiary)' }}>{t(statusLabelKey[r.status])}{r.verifiedAt && ` · ${t('schedule.verified')}`}</span>
               {r.preview && (
                 <span
                   style={{
@@ -580,26 +510,43 @@ function TaskForm({
   const [cron, setCron] = React.useState(
     task?.schedule.kind === 'cron' ? task.schedule.expr : '0 9 * * *',
   );
-  const [tz] = React.useState(task?.schedule.kind === 'cron' ? task.schedule.tz : systemTz());
-  const [catchUp, setCatchUp] = React.useState(task?.catchUp ?? true);
-  const [requireApproval, setRequireApproval] = React.useState(task?.requireApproval ?? false);
-  const [review, setReview] = React.useState(task?.review ?? false);
+  const tz = task?.schedule.kind === 'cron' ? task.schedule.tz : systemTz();
+  const legacyZone = task?.schedule.kind === 'cron' && task.schedule.timeZoneMode !== 'iana';
+  const useDeclaredZone = !legacyZone;
+  const catchUp = task?.catchUp ?? true;
+  const requireApproval = task?.requireApproval ?? false;
+  const [previewOpen, setPreviewOpen] = React.useState(false);
   const [enabled, setEnabled] = React.useState(task?.enabled ?? true);
   const [busy, setBusy] = React.useState(false);
   const [err, setErr] = React.useState<string | null>(null);
+  const dialog = React.useRef<HTMLDialogElement>(null);
+  const submitting = React.useRef(false);
+  React.useEffect(() => {
+    const previous = document.activeElement as HTMLElement | null;
+    const node = dialog.current!;
+    node.showModal();
+    node.querySelector('textarea')?.focus();
+    return () => { node.close(); previous?.focus(); };
+  }, []);
+  const close = () => { if (!submitting.current) onClose(); };
 
   const cronInvalid = kind === 'cron' && cron.trim().split(/\s+/).length !== 5;
-  const canSave = input.trim().length > 0 && (kind === 'once' ? at.length > 0 : !cronInvalid);
+  let validZone = true;
+  try { new Intl.DateTimeFormat('en', { timeZone: tz }).format(0); validZone = !!tz; } catch { validZone = false; }
+  const canSave = (kind !== 'cron' || !useDeclaredZone || validZone) && input.trim().length > 0 && (kind === 'once' ? at.length > 0 : !cronInvalid);
 
   const submit = async () => {
-    if (!canSave) return;
+    if (!canSave || submitting.current) return;
+    submitting.current = true;
     setBusy(true);
     setErr(null);
     try {
       const schedule: ScheduleSavePayload['schedule'] =
         kind === 'once'
           ? { kind: 'once', at: new Date(at).toISOString() }
-          : { kind: 'cron', expr: cron.trim(), tz };
+          : { kind: 'cron', expr: cron.trim(),
+              tz: !useDeclaredZone && task?.schedule.kind === 'cron' ? task.schedule.tz : tz,
+              timeZoneMode: useDeclaredZone ? 'iana' : task?.schedule.kind === 'cron' ? task.schedule.timeZoneMode : undefined };
       await onSave({
         input: input.trim(),
         title: title.trim() || undefined,
@@ -607,20 +554,25 @@ function TaskForm({
         enabled,
         catchUp,
         requireApproval,
-        review,
+        review: task?.review ?? false, // Retain legacy metadata; never enables an automatic reviewer.
       });
     } catch (e) {
       setErr((e as Error).message);
       setBusy(false);
+    } finally {
+      submitting.current = false;
     }
   };
 
   return (
-    <div
-      onClick={onClose}
+    <dialog ref={dialog} className="schedule-dialog" aria-labelledby="schedule-form-title" aria-busy={busy}
+      onCancel={event => { event.preventDefault(); close(); }}
+      onClick={event => { if (event.target === event.currentTarget) close(); }}
       style={{
         position: 'fixed',
         inset: 0,
+        width: '100%', height: '100%', maxWidth: 'none', maxHeight: 'none', margin: 0, border: 0,
+        color: 'var(--text-primary)', boxSizing: 'border-box',
         zIndex: 80,
         background: 'var(--scrim, rgba(0,0,0,0.35))',
         display: 'flex',
@@ -640,7 +592,7 @@ function TaskForm({
             overflowY: 'auto',
           }}
         >
-          <span
+          <span id="schedule-form-title"
             style={{
               fontSize: 'var(--text-headline)',
               fontWeight: 700,
@@ -652,49 +604,24 @@ function TaskForm({
 
           <Field label={t('schedule.formInput')} hint={t('schedule.placeholderHint')}>
             <textarea
+              aria-label={t('schedule.formInput')}
               value={input}
               onChange={(e) => setInput(e.target.value)}
               placeholder={t('schedule.formInputPlaceholder')}
               rows={3}
               style={textareaStyle}
             />
-            <div style={{ display: 'flex', gap: 6, marginTop: 2 }}>
-              <button
-                type="button"
-                style={chipStyle}
-                onClick={() => setInput((v) => `${v}\${yyyy-mm-dd}`)}
-              >
-                {t('schedule.insertToday')}
-              </button>
-              <button
-                type="button"
-                style={chipStyle}
-                onClick={() => setInput((v) => `${v}\${yyyy-mm-dd -1}`)}
-              >
-                {t('schedule.insertYesterday')}
-              </button>
-            </div>
-            {hasDatePlaceholder(input) && (
-              <div
-                style={{
-                  marginTop: 4,
-                  padding: '6px 10px',
-                  borderRadius: 'var(--radius-control)',
-                  background: 'var(--status-brand-soft, var(--surface-sunken))',
-                  fontSize: 'var(--text-caption)',
-                  color: 'var(--text-secondary)',
-                }}
-              >
-                <span style={{ color: 'var(--text-tertiary)' }}>
-                  {t('schedule.previewToday')}：
-                </span>
-                {resolveDatePlaceholders(input, new Date())}
-              </div>
-            )}
+            <details className="schedule-input-preview" onToggle={event => setPreviewOpen(event.currentTarget.open)}>
+              <summary>{t('schedule.previewInput')}</summary>
+              {previewOpen && <div>
+                <p>{t('schedule.previewInputHint')}</p>
+                <pre>{resolveDatePlaceholders(input, new Date(), kind === 'cron' && useDeclaredZone && validZone ? tz : undefined) || t('schedule.formInputPlaceholder')}</pre>
+              </div>}
+            </details>
           </Field>
 
           <Field label={t('schedule.formTitle')}>
-            <Input value={title} onChange={(e) => setTitle(e.currentTarget.value)} />
+            <Input aria-label={t('schedule.formTitle')} value={title} onChange={(e) => setTitle(e.currentTarget.value)} />
           </Field>
 
           <Field label={t('schedule.formKind')}>
@@ -712,94 +639,29 @@ function TaskForm({
             <Field label={t('schedule.at')}>
               <input
                 type="datetime-local"
+                aria-label={t('schedule.at')}
                 value={at}
                 onChange={(e) => setAt(e.target.value)}
                 style={textInputStyle}
               />
             </Field>
           ) : (
-            <CronBuilder value={cron} onChange={setCron} tz={tz} invalid={cronInvalid} />
+            <CronBuilder value={cron} onChange={setCron} tz={useDeclaredZone ? tz : systemTz()} invalid={cronInvalid} />
           )}
 
-          <label
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: 12,
-            }}
-          >
-            <span style={{ display: 'flex', flexDirection: 'column' }}>
-              <span style={{ fontSize: 'var(--text-subhead)', color: 'var(--text-primary)' }}>
-                {t('schedule.catchUp')}
-              </span>
-              <span style={{ fontSize: 'var(--text-caption)', color: 'var(--text-tertiary)' }}>
-                {t('schedule.catchUpHint')}
-              </span>
-            </span>
-            <Switch checked={catchUp} onChange={setCatchUp} />
-          </label>
-
-          <label
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: 12,
-            }}
-          >
-            <span style={{ display: 'flex', flexDirection: 'column' }}>
-              <span style={{ fontSize: 'var(--text-subhead)', color: 'var(--text-primary)' }}>
-                {t('schedule.requireApproval')}
-              </span>
-              <span style={{ fontSize: 'var(--text-caption)', color: 'var(--text-tertiary)' }}>
-                {t('schedule.requireApprovalHint')}
-              </span>
-            </span>
-            <Switch checked={requireApproval} onChange={setRequireApproval} />
-          </label>
-
-          <label
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: 12,
-            }}
-          >
-            <span style={{ display: 'flex', flexDirection: 'column' }}>
-              <span style={{ fontSize: 'var(--text-subhead)', color: 'var(--text-primary)' }}>
-                {t('schedule.review')}
-              </span>
-              <span style={{ fontSize: 'var(--text-caption)', color: 'var(--text-tertiary)' }}>
-                {t('schedule.reviewHint')}
-              </span>
-            </span>
-            <Switch checked={review} onChange={setReview} />
-          </label>
-
-          <label
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: 12,
-            }}
-          >
-            <span style={{ fontSize: 'var(--text-subhead)', color: 'var(--text-primary)' }}>
-              {t('schedule.enabled')}
-            </span>
+          <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+            <span style={{ fontSize: 'var(--text-subhead)', color: 'var(--text-primary)' }}>{t('schedule.enabled')}</span>
             <Switch checked={enabled} onChange={setEnabled} />
           </label>
 
           {err && (
-            <span style={{ fontSize: 'var(--text-caption)', color: 'var(--status-dead)' }}>
+            <span role="alert" style={{ fontSize: 'var(--text-caption)', color: 'var(--status-dead)' }}>
               {err}
             </span>
           )}
 
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 4 }}>
-            <Button variant="ghost" onClick={onClose}>
+            <Button variant="ghost" disabled={busy} onClick={close}>
               {t('schedule.cancel')}
             </Button>
             <Button variant="primary" disabled={!canSave || busy} onClick={() => void submit()}>
@@ -808,7 +670,7 @@ function TaskForm({
           </div>
         </Card>
       </div>
-    </div>
+    </dialog>
   );
 }
 
@@ -901,6 +763,7 @@ function CronBuilder({
                 <button
                   key={d}
                   type="button"
+                  aria-pressed={on}
                   onClick={() => toggleDay(d)}
                   style={{
                     minWidth: 38,
@@ -911,7 +774,7 @@ function CronBuilder({
                     cursor: 'pointer',
                     fontSize: 'var(--text-subhead)',
                     fontWeight: on ? 600 : 400,
-                    color: on ? '#fff' : 'var(--text-secondary)',
+                    color: on ? 'var(--text-on-accent)' : 'var(--text-secondary)',
                     background: on ? 'var(--accent)' : 'var(--surface-sunken)',
                     boxShadow: on ? 'none' : 'var(--ring-control)',
                   }}
@@ -929,7 +792,7 @@ function CronBuilder({
           <span style={{ fontSize: 'var(--text-caption)', color: 'var(--text-tertiary)' }}>
             {t('schedule.dayOfMonth')}
           </span>
-          <select value={dom} onChange={(e) => setDom(Number(e.target.value))} style={selectStyle}>
+          <select aria-label={t('schedule.dayOfMonth')} value={dom} onChange={(e) => setDom(Number(e.target.value))} style={selectStyle}>
             {Array.from({ length: 31 }, (_, i) => i + 1).map((n) => (
               <option key={n} value={n}>
                 {n}
@@ -943,6 +806,7 @@ function CronBuilder({
       {freq === 'custom' ? (
         <Field label={t('schedule.cronExpr')} hint={t('schedule.cronHint')}>
           <Input
+            aria-label={t('schedule.cronExpr')}
             value={raw}
             onChange={(e) => {
               setRaw(e.currentTarget.value);
@@ -958,6 +822,7 @@ function CronBuilder({
           </span>
           <input
             type="time"
+            aria-label={t('schedule.atTime')}
             value={time}
             onChange={(e) => onTime(e.target.value)}
             style={selectStyle}
@@ -1020,18 +885,6 @@ function Field({
     </div>
   );
 }
-
-const chipStyle: React.CSSProperties = {
-  padding: '2px 10px',
-  height: 24,
-  borderRadius: 'var(--radius-control)',
-  border: 'none',
-  cursor: 'pointer',
-  fontSize: 'var(--text-caption)',
-  color: 'var(--text-secondary)',
-  background: 'var(--surface-sunken)',
-  boxShadow: 'var(--ring-control)',
-};
 
 const linkBtn: React.CSSProperties = {
   border: 'none',

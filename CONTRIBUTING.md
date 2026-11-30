@@ -38,24 +38,27 @@ git clone https://github.com/l-zhi/pith-wiki.git
 cd pith-wiki
 npm install
 
-# Provide an API key only if you're running ingest / REPL. List/query/doctor
-# work without one.
-mkdir -p ~/.pith-wiki && cp .env.example ~/.pith-wiki/.env && chmod 600 ~/.pith-wiki/.env
-# edit ~/.pith-wiki/.env and fill DEEPSEEK_API_KEY (or your provider's key)
-
+npm ci --prefix desktop
 npm run build
 ```
+
+Configuration lives in the profile's `config.json`; there is no `.env` file. Use an isolated `PITH_WIKI_HOME` for development. Existing Wikis must remain unchanged by scans and migrations.
 
 ## Commands
 
 ```bash
-npm run dev         # tsx, runs the REPL straight from src/
-npm run build       # tsc → dist/, chmods bin
-npm start           # run built CLI from dist/
-npm test            # vitest, one-shot
-npm run test:watch  # vitest watch mode
-npm run typecheck   # tsc --noEmit
+npm run dev                    # Electron development application
+npm run build                  # shared core + optional MCP server
+npm run build --prefix desktop # Electron build
+npm start                      # preview the desktop build
+npm test                       # core + desktop regression tests
+npm run test:watch
+npm run typecheck
+npm run typecheck --prefix desktop
+node scripts/smoke-mcp.mjs      # compiled MCP protocol/read smoke test
 ```
+
+The old terminal UI and chat CLI adapters have been retired. Core services, business CLI integrations and the independent read-only MCP server remain.
 
 Run a single test file:
 
@@ -129,8 +132,7 @@ auto-closes the issue when the commit lands on `main`.
   Long-form explanations of nontrivial decisions are encouraged in JSDoc
   above the symbol. Look at `src/wiki/hydration.ts` for the tone.
 - No `console.log` in `src/wiki/` / `src/llm/` / `src/tools/` core
-  paths — they should be silent libraries. CLI layer (`src/cli/`) and
-  subcommands can print.
+  paths — they should be silent libraries. Desktop host notices are explicit; MCP stdout is reserved for its protocol.
 
 ## Domain Vocabulary
 

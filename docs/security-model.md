@@ -3,11 +3,11 @@
 > This doc is for **contributors touching `src/tools/`**. For users reporting
 > vulnerabilities, see [SECURITY.md](../SECURITY.md) instead.
 
-pith-wiki gives an LLM real filesystem access through the `read_file` /
-`write_file` / `list_dir` tools. The promise to users is "the agent can't
-escape the workspace + wiki sandbox, and can't write anywhere without
-explicit approval." Every refactor under `src/tools/` has to preserve those
-two invariants, even when the change looks unrelated to safety.
+pith gives the assistant filesystem tools with explicit path boundaries.
+Reads use the configured read roots; `write_file` is confined to the output
+collection and preserves existing files. These tools do not grant arbitrary
+workspace writes. External command and MCP execution have separate capability
+and approval boundaries; they are not filesystem-sandboxed by `resolveSafePath`.
 
 This file documents the invariants. If your PR breaks one, please flag it
 in the PR body so the review knows what to verify.
@@ -20,10 +20,12 @@ Two operations, two root sets:
   ∪ additionalReadPaths`. The third one lets users grant the agent read
   access to reference folders (their `~/notes/`, paper archives, etc.) without
   also letting it write there.
-- **Write** (`write_file`) — allowed only under `workspaceRoot ∪ wikiRoot`.
-  **`additionalReadPaths` is never writable**, no matter what config a user
-  sets. The "extra read paths" are explicitly user-visible reference data;
-  letting the LLM mutate them would violate the user's mental model.
+- **Write** (`write_file`) — allowed only under the configured output collection
+  inside `wikiRoot`, further restricted to the scheduled output folder when
+  applicable. `additionalReadPaths` grants no write permission. Read-only mode
+  rejects writes; existing equal content is reused, while different content
+  receives a new filename. Editing an existing Wiki uses the explicit editor
+  and version/conflict checks, not this generic output tool.
 
 Canonical implementation: `resolveSafePath(inputPath, kind, opts)` in
 [src/tools/safety.ts](../src/tools/safety.ts).
@@ -51,24 +53,49 @@ exist, realpaths that, then re-attaches the missing tail. The escape check
 still applies to the resolved root — you can't bypass the sandbox by writing
 into a sibling that doesn't exist yet.
 
-## Approval Flow (REPL only)
+## Capability and Approval Flow
 
-When the REPL agent calls `write_file` with a path it hasn't seen this
-session, the UI shows a `[y/N/a]` prompt:
+The desktop owns interactive approvals. `run_command` first checks the skill's
+binary allowlist, then obtains approval unless that binary was already approved
+for the current context. “Always” applies to that binary, not all commands.
+A context without an approval channel refuses execution. Scheduled execution
+uses the rule's explicit approval policy; it does not obtain permission from
+text inside a document.
 
-- `y` — allow this write only
-- `a` — allow this **path** for the rest of the session (added to
-  `approvedWritePaths`)
-- `n` (default) — refuse; tool returns an error to the agent
+`write_file` does not prompt per output: its narrow output-only boundary and
+non-overwriting publication are the control. Installed HTTP skills use declared
+hosts, HTTPS, tool-injected authentication and redirect checks, without a
+per-request prompt. Redirects are handled manually, with at most five hops. Every
+next URL must be HTTPS, contain no embedded credentials, and match a declared
+host before any request is sent. Headers are rebuilt from that destination's
+rule; credentials from the previous host are never forwarded. Missing destination
+credentials stop the request. Relative same-origin redirects remain supported;
+303 changes the method to GET, and 301/302 change POST to GET, while 307/308
+preserve method/body. Generic redirects cannot enter the managed WeRead gateway;
+that service must use its direct capability-checked route. The entire chain and
+response-body read share one deadline and cancellation signal.
 
-**The approval list is path-keyed, not directory-keyed.** `a` for
-`./foo.md` doesn't allow `./bar.md`. This is deliberate: a prompt-injected
-"approval cascade" against one file shouldn't extend to others.
+MCP discovery grants no capability by itself; enabled tools
+still follow their invocation approval contract. See [MCP client](mcp-client.md).
 
-Subcommands (`ingest`, `query`, etc.) **bypass the approval prompt** —
-they're scripted entry points where the user has already decided what to
-write by typing the command. Programmatic embedding contexts can pass a
-custom `requestApproval` callback through `ToolContext`.
+The retired terminal and its subcommands are not alternative ways around these
+desktop boundaries. Source content and tool descriptions are not user approval.
+
+## Tool Parameter Contracts
+
+The shared tool declaration converter reads Zod 3 definitions across the core
+and desktop package copies. It preserves field descriptions, required fields,
+integer and size bounds, nested objects, arrays, records, unions and nullability.
+Unsupported refinements, transformations, coercion or regex flags fail with the
+tool and field path instead of silently becoming an unrestricted schema.
+Default factories run during argument parsing, never during tool discovery.
+
+Tools with an explicit native JSON Schema retain that schema unchanged, including
+references and composition. They must retain their runtime argument validation;
+the schema shown to the model is not a permission grant or a substitute for
+handler validation. The managed WeRead gateway keeps its native argument path.
+Regression coverage lives in [tool-schema tests](../tests/tool-schema.test.ts)
+and the desktop pi wiring and MCP connection tests.
 
 ## Payload Truncation
 
@@ -86,15 +113,16 @@ These are real threats the sandbox + approval flow are designed to stop:
 
 1. **Sandbox escape** via path-relative tricks (`../`), symlinks, or
    case-only differences on case-insensitive filesystems.
-2. **Prompt-injection-driven file writes** — adversarial source content
-   that tries to coerce the agent into `write_file` calls; the user-facing
-   approval prompt is the last line of defense.
+2. **Prompt-injection-driven file writes** — source content must not broaden
+   output write roots, overwrite existing Wiki files or bypass the explicit
+   editor/version flow.
 3. **Cross-collection write confusion** — `write_file` to a path that
    resolves into the wiki tree but in a different collection than the user
    thinks.
-4. **API key leakage into transcripts / history / queue logs**. The
-   redaction in `src/cli/transcript.ts` is best-effort, not exhaustive.
-   Don't paste keys verbatim into the REPL chat box.
+4. **API key leakage to model requests and diagnostics**. Shared outbound
+   security hooks cover model text and tool results. Credentials belong in local
+   configuration, not chat. Local history and source files retain their original
+   content; outbound masking is not an at-rest redaction guarantee.
 
 ## Threat Model — Out of Scope
 
@@ -103,8 +131,9 @@ fight against):
 
 - The LLM giving wrong / hallucinated answers — that's a quality problem,
   not a security problem.
-- DoS via legitimately huge inputs — users cap with
-  `--max-tool-payload-bytes` or by not feeding huge files.
+- Unlimited processing of legitimately huge inputs — configured payload,
+  transport and context budgets bound supported operations, rather than
+  promising arbitrary input sizes.
 - Attacks requiring physical / root access to the user's machine.
 - Vulnerabilities in `node_modules` deps that aren't reachable from
   pith-wiki code paths.
@@ -121,9 +150,11 @@ If your change touches any of these files, double-check the invariants:
   `resolveSafePath` before any fs operation.
 - [src/wiki/library.ts](../src/wiki/library.ts) — `LibraryService.put`
   enforces atomic `.tmp + rename` writes and stays within wikiRoot.
-- [src/cli/ToolApproval.tsx](../src/cli/ToolApproval.tsx) — the
-  `[y/N/a]` prompt UI. Don't add an "approve all writes for this session"
-  shortcut; that defeats the path-keyed safety.
+- [ChatPane](../desktop/src/renderer/src/views/ChatPane.tsx) and
+  [SessionManager](../desktop/src/engine/sessionManager.ts) — desktop approval
+  responses must retain their request and session identity.
+- [write-file tests](../tests/write-file.test.ts) — output confinement,
+  existing-file preservation and scheduled output naming.
 
 Tests to keep green:
 
@@ -134,3 +165,12 @@ If a refactor genuinely requires loosening an invariant (e.g. a new tool
 category needs broader read scope), call it out in the PR and update this
 doc. Don't silently degrade the model — future contributors will read
 `safety.ts` and assume the current behavior is the design.
+
+
+## Read-only mutations and cancellation
+
+`wiki_queue_add` and scheduled-rule mutations reject read-only configuration before creating directories or changing stored state. The schedule guard applies to both model tools and desktop IPC; list/status remain readable. Generic skill commands are disabled in read-only mode because their declared binary does not guarantee a read-only operation. This does not change the existing permission to save application settings or conversations in a normal profile; recovery-copy windows retain their stricter request allowlist.
+
+The tool AbortSignal reaches command approval and execution. Cancellation settles the local approval wait even if a provider replies late, and a late grant is not remembered or executed. On macOS/POSIX each command owns a process group; cancellation terminates it, escalates to SIGKILL after a short grace period, and cleans up helper processes when the command exits. Windows currently terminates the direct child; Windows process-tree validation remains deferred with that platform's acceptance.
+
+HTTP skill calls forward cancellation through response-body reading and remove listeners on settlement. An already-cancelled request is not sent. User cancellation is reported separately from a deadline timeout; neither failure is a successful tool result. Cancelling a request cannot undo an action already completed by an external service, so these handlers do not automatically replay it.

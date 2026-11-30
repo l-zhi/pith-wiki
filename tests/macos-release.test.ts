@@ -27,7 +27,7 @@ function makeFixture() {
 
 function fakeRun(file: string, args: string[]) {
   if (file === 'codesign' && args[0] === '--display') return signature;
-  if (file === '/usr/libexec/PlistBuddy') return '1.2.3\n';
+  if (file === '/usr/libexec/PlistBuddy') return args[1] === 'Print :CFBundleExecutable' ? 'Pith\n' : '1.2.3\n';
   if (file === 'lipo') return 'arm64 x86_64\n';
   if (file === 'spctl') return 'accepted\nsource=Notarized Developer ID\n';
   if (args[0] === 'notarytool') return JSON.stringify({ status: 'Accepted', id: 'test-submission' });
@@ -35,6 +35,18 @@ function fakeRun(file: string, args: string[]) {
 }
 
 describe('macOS release gates', () => {
+  it('resolves the additional OCR signing target to the same path used by macOS resource packaging', async () => {
+    const require = createRequire(new URL('../desktop/package.json', import.meta.url));
+    const { MacTargetHelper } = require('app-builder-lib/out/mac/MacTargetHelper.js');
+    const config = require('../desktop/electron-builder.mac-release.cjs');
+    const helper = new MacTargetHelper({ expandArch: (value: string) => [value], config: {} });
+    helper.getOptionsForFile = async () => () => ({});
+    const app = join(tmpdir(), 'pith-signing-fixture.app');
+    const options = await helper.buildSignOptions(app, { name: 'fixture' }, 'distribution', false, config.mac, undefined, 3);
+    const resource = config.mac.extraResources.find((item: { to: string }) => item.to === 'native/image-text');
+    expect(resource.from).toBe('.cache/native/image-text');
+    expect(options.binaries).toContain(join(app, 'Contents/Resources', resource.to));
+  });
   it('allows branch validation but only permits publishing a matching version tag', () => {
     const require = createRequire(new URL('../desktop/package.json', import.meta.url));
     const { load } = require('js-yaml');
@@ -99,6 +111,26 @@ describe('macOS release gates', () => {
       return fakeRun(file, args);
     })).toThrow('No ticket');
     expect(() => verifyApp('/test.app', 'arm64', env.APPLE_TEAM_ID, '1.2.3', (file, args) => file === 'spctl' ? 'accepted\nsource=Developer ID' : fakeRun(file, args))).toThrow('Gatekeeper');
+  });
+
+  it.each(['Pith', 'pith', 'Custom Desktop'])('checks the executable declared by the signed app: %s', executable => {
+    let checkedPath = '';
+    verifyApp('/test.app', 'arm64', env.APPLE_TEAM_ID, '1.2.3', (file, args) => {
+      if (file === '/usr/libexec/PlistBuddy' && args[1] === 'Print :CFBundleExecutable') return `${executable}\n`;
+      if (file === 'lipo') checkedPath = args[1];
+      return fakeRun(file, args);
+    });
+    expect(checkedPath).toBe(join('/test.app', 'Contents/MacOS', executable));
+  });
+
+  it.each(['', '.', '..', '../Pith', '/Pith', 'folder\\Pith', 'Pith\0other', 'Pith\nother'])('rejects unsafe executable metadata: %j', executable => {
+    let inspectedExecutable = false;
+    expect(() => verifyApp('/test.app', 'arm64', env.APPLE_TEAM_ID, '1.2.3', (file, args) => {
+      if (file === '/usr/libexec/PlistBuddy' && args[1] === 'Print :CFBundleExecutable') return executable;
+      if (file === 'lipo') inspectedExecutable = true;
+      return fakeRun(file, args);
+    })).toThrow('Invalid CFBundleExecutable');
+    expect(inspectedExecutable).toBe(false);
   });
 
   it('does not staple rejected or pending notarizations', () => {

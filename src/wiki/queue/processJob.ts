@@ -1,19 +1,28 @@
+import { tagDecisionKey } from '../tags.js';
+import { setTimeout as delay } from 'node:timers/promises';
 import path from 'node:path';
 import fs from 'node:fs';
+import { createHash } from 'node:crypto';
+import { readParsedSource } from './parsedSource.js';
 import { HydrationJsonError, type HydrationService } from '../hydration.js';
 import type { LibraryService } from '../library.js';
 import type { Entry } from '../types.js';
 import { ConverterRegistry } from '../converters/registry.js';
 import type { ConverterCache, CacheKey } from '../converters/cache.js';
 import { cacheKey, cacheKeyString, NullConverterCache } from '../converters/cache.js';
-import { EmptyConversionError, type ConvertProgress } from '../converters/types.js';
+import { EmptyConversionError, type ConvertProgress, type Converter } from '../converters/types.js';
 import { defaultConverters } from '../converters/index.js';
-import { writeCacheSidecar } from '../converters/sidecar.js';
+import { writeCacheSidecar, writeImageSidecar } from '../converters/sidecar.js';
+import { isImageSource, readImageBytes, readRetainedImage } from '../imageSource.js';
+import { readWikiVersionSnapshot } from '../versions.js';
+import { readWikiDraft } from '../edit.js';
+import type { WikiVersionJob, QueueJob } from './state.js';
+import { findSourceLocationCandidates, sourceFileObservation, type SourceLocationReview } from '../sourceLocations.js';
+import { SourceAccessDeniedError } from '../sourceAccess.js';
 
 /**
- * 走过 passthrough 转换器（源已经是 markdown / 纯文本）的不写 sidecar：
- * 源文件本身就是 LLM 可读的，再 copy 一份是冗余的，且 wiki_read_source 直接读
- * source.value 行为已经正确。
+ * 独立 batch 的纯文本沿用原路径；持久队列通过 onParsed 保存可核验的文本副本，
+ * 供收集后阅读、失败恢复和用户主动生成 Wiki 复用。
  */
 const PASSTHROUGH_CONVERTERS = new Set(['markdown-passthrough', 'text-passthrough']);
 
@@ -46,9 +55,12 @@ function defaultRegistry(): ConverterRegistry {
 export interface FileResult {
   /** 绝对路径。 */
   file: string;
-  status: 'ok' | 'skipped' | 'failed';
+  status: 'ok' | 'parsed' | 'skipped' | 'failed' | 'waiting' | 'blocked' | 'location_review';
+  locationReview?: SourceLocationReview;
+  sourceAvailability?: SourceAvailability;
   /** ok 时存在；如果发生 id 冲突，这是去重后的最终 id（可能带 -N 后缀）。 */
   id?: string;
+  wikiPath?: string;
   /** 跳过 / 失败时的原因。 */
   reason?: string;
   /**
@@ -73,7 +85,34 @@ export interface FileResult {
   rawResponse?: string;
 }
 
+/** Host metadata only: checking a source must not read its body or invoke a model. */
+export type SourceAvailability =
+  | { state: 'ready' }
+  | { state: 'waiting_download' | 'downloading' }
+  | { state: 'unavailable'; reason: string };
+export type CheckSourceAvailability = (file: string, signal?: AbortSignal) => Promise<SourceAvailability>;
+export type SourceReadResult = { state: 'ready'; bytes: Buffer } | Exclude<SourceAvailability, { state: 'ready' }>;
+export type ReadSourceBytes = (file: string, signal?: AbortSignal) => Promise<SourceReadResult>;
+
+function deferSource(file: string, availability: Exclude<SourceAvailability, { state: 'ready' }>): FileResult {
+  return { file, attempts: 0, status: availability.state === 'unavailable' ? 'blocked' : 'waiting', sourceAvailability: availability,
+    reason: availability.state === 'unavailable' ? availability.reason :
+      availability.state === 'downloading' ? 'iCloud 正在下载原文' : '等待 iCloud 下载原文' };
+}
+
 export interface ProcessJobCtx {
+  knownSourceHashes?: readonly { wikiPath: string; hash: string }[];
+  sourceLocationAcceptedRevision?: string;
+  sourceLocationAcceptedHash?: string;
+  sourceLocationPriorReview?: SourceLocationReview;
+  checkSourceAvailability?: CheckSourceAvailability;
+  /** Host-controlled, cancellable content read; no partial bytes may be returned. */
+  readSourceBytes?: ReadSourceBytes;
+  processing?: 'source' | 'wiki';
+  parsedSource?: QueueJob['parsedSource'];
+  originalSource?: QueueJob['originalSource'];
+  wikiRequestedAt?: string;
+  wikiVersion?: WikiVersionJob;
   collection: string;
   force: boolean;
   hydrator: HydrationService;
@@ -104,6 +143,10 @@ export interface ProcessJobCtx {
   subpath?: string;
   /** 长转换器进度回调，runner 桥到 queue events。 */
   onConvertProgress?(p: ConvertProgress): void;
+  onStage?(stage: string): void;
+  /** Persist source availability before asking a model; failure prevents hydration. */
+  onParsed?(source: NonNullable<QueueJob['parsedSource']>): void;
+  onOriginal?(source: NonNullable<QueueJob['originalSource']>): void;
   /** 用户取消（Ctrl+C / Electron 关页）。 */
   signal?: AbortSignal;
 }
@@ -131,37 +174,144 @@ export function claimUniqueId(base: string, claimedIds: Set<string>): string {
  * 重试 + 冲突避让的关键不变量：
  *   - attempts 永远反映真实尝试次数（含 429 重试），即使最终失败
  *   - --force 重新入库时，如果 hydrator 返回的 id 与"该文件之前对应的旧 entry id"相同，
- *     视为合法覆盖（不走 -2 避让）；否则按通用避让规则处理
+ *     仍分配新 ID，原 Wiki 及其原文 sidecar 不覆盖
  *
  * permanent 失败标识：转换器空输出（EmptyConversionError）和 UnknownConverterError
  * 不应该被退避重试——它们的根因是配置 / 内容问题，重跑结果不会变。runner 会据此
  * 直接打 dead 状态。
  */
 export async function processJob(absFile: string, ctx: ProcessJobCtx): Promise<FileResult> {
-  // 同源路径之前对应的 entry（可能不存在）。
-  const priorEntry = ctx.existingEntries.find(
-    (e) => resolveSourcePath(e.source?.value) === absFile,
-  );
+  const access = {
+    attempts: 0,
+    check() {
+      ctx.signal?.throwIfAborted();
+      try {
+        ctx.library.assertReadableSource({ type: 'file', value: absFile,
+          cachePath: ctx.parsedSource?.cachePath, original: ctx.originalSource });
+        if (ctx.wikiVersion) ctx.library.assertReadablePath(path.join(ctx.library.getWikiRoot(), ctx.wikiVersion.parent.wikiPath));
+      } catch (error) {
+        throw new ProcessingAccessError(error instanceof SourceAccessDeniedError ? error.message : '无法核验来源访问权限，请核对后继续；原文件已保留。');
+      }
+    },
+  };
+  try { return await processReadableJob(absFile, ctx, access); }
+  catch (error) {
+    ctx.signal?.throwIfAborted();
+    if (!(error instanceof ProcessingAccessError || error instanceof SourceAccessDeniedError)) throw error;
+    return { file: absFile, status: 'blocked', attempts: access.attempts, reason: error.message };
+  }
+}
+
+class ProcessingAccessError extends Error {}
+
+async function processReadableJob(absFile: string, ctx: ProcessJobCtx, access: { attempts: number; check(): void }): Promise<FileResult> {
+  ctx.signal?.throwIfAborted();
+  let version: ReturnType<typeof readWikiVersionSnapshot> | undefined;
+  if (ctx.wikiVersion) {
+    access.check();
+    try {
+      version = readWikiVersionSnapshot(ctx.library.getWikiRoot(), absFile, ctx.wikiVersion);
+      if (ctx.collection !== version.metadata.collection || (ctx.subpath || '') !== (version.metadata.subpath || ''))
+        throw new Error('Wiki version destination changed');
+    } catch (e) {
+      return { file: absFile, status: 'failed', attempts: 0, permanent: true, reason: (e as Error).message };
+    }
+  }
+  // A changed collection or a stale per-collection snapshot is not a new source.
+  const priorEntries = ctx.library.findAllBySource({ type: 'file', value: absFile });
+  if (version && priorEntries.length > 1) return { file: absFile, status: 'failed', attempts: 0, permanent: true, reason: 'Wiki version ambiguous_result' };
+  const priorEntry = priorEntries[0];
 
   // 去重：non-force 模式下，源路径已存在的文件直接跳过。
-  if (!ctx.force && priorEntry) {
+  if ((!ctx.force || version) && priorEntry) {
     return {
       file: absFile,
       status: 'skipped',
       reason: `already ingested as ${priorEntry.id}`,
       id: priorEntry.id,
+      wikiPath: priorEntry.wikiPath,
       attempts: 0,
     };
   }
 
+  access.check();
+
+  // The content snapshot stays immutable, but later human tag decisions cannot
+  // be resurrected by a queued/in-flight result. Completed output above remains
+  // reusable even when its parent has since been edited.
+  const reviewVersionTags = (attempts: number): FileResult | undefined => {
+    if (!version) return;
+    let reason: string | undefined;
+    try {
+      const draft = readWikiDraft(ctx.library, version.metadata.parent.wikiPath);
+      const current = draft.tags;
+      const key = (tags: string[]) => JSON.stringify([...new Set(tags)].sort());
+      if (key(current) !== key(version.metadata.tags) || version.metadata.tagState && draft.tagReview &&
+          tagDecisionKey(version.metadata.tagState) !== tagDecisionKey(draft.tagReview.state)) reason = '父文章的标签已变化，请重新打开文章并预览“生成新版本”；本任务不会自动重试。';
+    } catch { reason = '父文章暂不可读取，请核对后重新预览“生成新版本”；本任务不会自动重试。'; }
+    if (reason) return { file: absFile, status: 'failed', permanent: true, attempts, reason };
+  };
+  const initialTagReview = reviewVersionTags(0); if (initialTagReview) return initialTagReview;
+
+  let sourceContentHash: string | undefined;
+  const reviewLocation = (): FileResult | undefined => {
+    if (version) return;
+    // Explicit first-time Wiki generation reads the verified retained snapshot,
+    // not a later external file. Keep the user's independence decision with it.
+    if (ctx.wikiRequestedAt && ctx.sourceLocationAcceptedHash && ctx.parsedSource?.sourceHash === ctx.sourceLocationAcceptedHash) return;
+    const current = ctx.sourceLocationAcceptedRevision ? sourceFileObservation(absFile) : undefined;
+    if (ctx.sourceLocationAcceptedRevision && !current) return deferSource(absFile, { state: 'unavailable', reason: '已确认的独立原文暂不可读，请核对文件后继续。' });
+    const changedDecision = current && ctx.sourceLocationPriorReview && current.revision !== ctx.sourceLocationAcceptedRevision;
+    const review = changedDecision ? { wikiPaths: ctx.sourceLocationPriorReview!.wikiPaths, revision: current.revision }
+      : findSourceLocationCandidates(ctx.library, absFile, ctx.knownSourceHashes, sourceContentHash);
+    if (review && review.revision !== ctx.sourceLocationAcceptedRevision) return {
+      file: absFile, status: 'location_review', attempts: 0, locationReview: review,
+      reason: changedDecision ? '原文件在核对后发生变化，请重新确认来源；未生成新的 Wiki。'
+        : '可能是已有资料移动或改名后的原文，请先核对位置；已暂停处理，未生成新的 Wiki。',
+    };
+  };
+  const initialReview = reviewLocation(); if (initialReview) return initialReview;
+
+  ctx.onStage?.('读取与解析原文');
   // 读字节
   let bytes: Buffer;
+  let retained: string | undefined;
+  let original = ctx.originalSource;
+  const useRetained = !version && Boolean(ctx.wikiRequestedAt || ctx.processing === 'source' && ctx.parsedSource);
+  // Retained versions and existing Wiki never depend on the remote source being online.
+  if (!useRetained && !version && !original && ctx.checkSourceAvailability) {
+    ctx.onStage?.('检查原文是否已下载');
+    let availability: SourceAvailability;
+    try { availability = await ctx.checkSourceAvailability(absFile, ctx.signal); }
+    catch {
+      ctx.signal?.throwIfAborted();
+      availability = { state: 'unavailable', reason: '无法检查原文下载状态，请检查文件访问权限后重试。' };
+    }
+    access.check();
+    if (availability.state !== 'ready') return deferSource(absFile, availability);
+  }
   try {
-    bytes = await fs.promises.readFile(absFile);
+    access.check();
+    if (useRetained) {
+      if (!ctx.parsedSource) throw new Error('没有保留的原文文本，不能生成 Wiki。');
+      retained = readParsedSource(ctx.library.getWikiRoot(), ctx.parsedSource);
+    }
+    if (retained === undefined && !version && !original && ctx.readSourceBytes) {
+      ctx.onStage?.('读取完整原文');
+      const read = await ctx.readSourceBytes(absFile, ctx.signal);
+      access.check();
+      if (read.state !== 'ready') return deferSource(absFile, read);
+      bytes = read.bytes;
+    } else {
+      bytes = retained !== undefined ? Buffer.from(retained) : version ? Buffer.from(version.raw) :
+        original ? readRetainedImage(ctx.library.getWikiRoot(), original) : isImageSource(absFile) ? readImageBytes(absFile) : await fs.promises.readFile(absFile);
+    }
+    access.check();
   } catch (err) {
+    access.check();
+    if (err instanceof ProcessingAccessError) throw err;
     // 文件不存在（被删 / 移走 / watcher 抓到时还在但 worker 起跑时已不在）：
-    // 没有可重试性，也没必要打 dead 占着用户的注意力——当成 skipped 静默掉。
-    // runner 的 skipped 分支会把 job 标 completed，不会进入 dead 桶。
+    // 未产生结果的 skipped 由持久 runner 标为需关注，不能冒充完成。
     const code = (err as NodeJS.ErrnoException).code;
     if (code === 'ENOENT') {
       return {
@@ -176,14 +326,21 @@ export async function processJob(absFile: string, ctx: ProcessJobCtx): Promise<F
       status: 'failed',
       reason: `read error: ${(err as Error).message}`,
       attempts: 0,
+      permanent: useRetained || Boolean(original),
     };
   }
 
+  if (!version && retained === undefined && ctx.knownSourceHashes?.length)
+    sourceContentHash = createHash('sha256').update(bytes).digest('hex');
+  const readReview = reviewLocation(); if (readReview) return readReview;
+
   // 解析转换器
-  let converter;
+  let converter: Converter;
   const registry = ctx.converterRegistry ?? defaultRegistry();
   try {
-    converter = registry.resolve(absFile, { force: ctx.converter });
+    converter = retained !== undefined ? { name: ctx.parsedSource!.convertedBy, version: 'retained',
+      convert: async () => ({ content: retained! }) } : version ? { name: 'wiki-version-snapshot', version: '1',
+      convert: async () => ({ content: version!.content }) } : registry.resolve(absFile, { force: ctx.converter });
   } catch (err) {
     return {
       file: absFile,
@@ -195,33 +352,53 @@ export async function processJob(absFile: string, ctx: ProcessJobCtx): Promise<F
   }
 
   // 转换：先查缓存，miss 再调 convert()
-  const cache = ctx.cache ?? new NullConverterCache();
+  const cache = version || retained !== undefined ? new NullConverterCache() : ctx.cache ?? new NullConverterCache();
   const key: CacheKey = cacheKey(bytes, converter.name, converter.version);
+  const convertedVersion = retained !== undefined ? ctx.parsedSource?.convertedVersion : converter.version ?? '1';
   let convOut: { content: string; meta?: Record<string, unknown> };
   let cacheHit = false;
   try {
-    const cached = await cache.get(key);
+    if (!version && retained === undefined && isImageSource(absFile)) {
+      if (!converter.validateInput) throw new Error('图片转换器必须先完整解码校验原图。');
+      await converter.validateInput({ filePath: absFile, bytes }, { signal: ctx.signal });
+      access.check();
+      if (!original) {
+        const cachePath = writeImageSidecar({ wikiRoot: ctx.library.getWikiRoot(), collection: ctx.collection,
+          subpath: ctx.subpath, absFile, bytes });
+        original = { cachePath, contentHash: createHash('sha256').update(bytes).digest('hex') };
+        ctx.signal?.throwIfAborted();
+        ctx.onOriginal?.(original);
+      }
+    }
+    access.check();
+    const stored = await cache.get(key);
+    access.check();
+    // Empty derived data is a cache miss, not evidence that the original is empty.
+    const cached = stored && typeof stored.content === 'string' && stored.content.trim() ? stored : null;
     if (cached) {
       convOut = { content: cached.content, meta: cached.meta };
       cacheHit = true;
     } else {
-      const result = await converter.convert(
+      convOut = await converter.convert(
         { filePath: absFile, bytes },
         { signal: ctx.signal, onProgress: ctx.onConvertProgress },
       );
-      // 真空（length=0）或纯空白：抛 EmptyConversionError 让 runner 直接打 dead，
-      // 不浪费 LLM 配额（典型场景：扫描 PDF 没 OCR、损坏文件解析失败）。
-      // 只挡硬空——故意不挡"很短"，让用户拥有 ingest tiny markdown 的自由。
-      if (!result.content || result.content.trim().length === 0) {
-        throw new EmptyConversionError(
-          `${converter.name} produced empty output for ${path.basename(absFile)}`,
-        );
-      }
-      convOut = result;
+    }
+    // Cached text is subject to the same body and cancellation checks as a new
+    // conversion. A delayed parser must not publish its result after cancellation.
+    access.check();
+    if (!convOut.content || convOut.content.trim().length === 0) {
+      throw new EmptyConversionError(
+        `${converter.name} produced empty output for ${path.basename(absFile)}`,
+      );
+    }
+    if (!cached) {
       // 不阻塞主路径：缓存写失败不算转换失败
-      await cache.put(key, { content: result.content, meta: result.meta }).catch(() => undefined);
+      await cache.put(key, { content: convOut.content, meta: convOut.meta }).catch(() => undefined);
     }
   } catch (err) {
+    access.check();
+    if (err instanceof ProcessingAccessError) throw err;
     const isEmpty = err instanceof EmptyConversionError;
     return {
       file: absFile,
@@ -235,13 +412,14 @@ export async function processJob(absFile: string, ctx: ProcessJobCtx): Promise<F
     };
   }
 
+  access.check();
   // sidecar：把转换后的 markdown 落地到 entry 旁边的 .cache/ 子目录。
   //   <wikiRoot>/<collection>/<subpath?>/.cache/<basename>.md
-  // 仅对非 passthrough 转换器写（passthrough 源就是 markdown / text，sidecar 是冗余 copy）。
-  // 即使 cache 命中也写：sidecar 可能被用户手动删过，每次都覆盖一次保持磁盘状态一致。
-  // 失败不阻塞主路径：sidecar 是衍生品，丢了 wiki_read_source 回退到 source.value 也能用。
-  let cachePath: string | undefined;
-  if (!PASSTHROUGH_CONVERTERS.has(converter.name)) {
+  // 持久队列也保留 passthrough 文本，确保 Wiki 失败后原文仍可独立阅读。
+  // 同内容复用已有 sidecar；转换结果变化时另存，旧引用保持有效。
+  // 持久队列要求副本和解析回执都保存成功才调用模型；独立 batch 沿用原有回退。
+  let cachePath: string | undefined = retained !== undefined ? ctx.parsedSource!.cachePath : undefined;
+  if (!version && retained === undefined && (!PASSTHROUGH_CONVERTERS.has(converter.name) || ctx.onParsed)) {
     try {
       cachePath = writeCacheSidecar({
         wikiRoot: ctx.library.getWikiRoot(),
@@ -250,37 +428,69 @@ export async function processJob(absFile: string, ctx: ProcessJobCtx): Promise<F
         absFile,
         content: convOut.content,
       });
-    } catch {
+    } catch (error) {
+      if (ctx.onParsed) throw error;
       cachePath = undefined;
     }
   }
 
+  access.check();
+  if (!version && ctx.onParsed) {
+    if (!cachePath) throw new Error('Readable source was not saved; Wiki generation was not started');
+    ctx.onParsed(retained !== undefined ? ctx.parsedSource! : { cachePath, convertedBy: converter.name, convertedVersion: converter.version ?? '1', sourceHash: key.sha,
+      contentHash: createHash('sha256').update(convOut.content).digest('hex'), parsedAt: new Date().toISOString() });
+  }
+
+  access.check();
+
+  if (ctx.processing === 'source' && !version) {
+    if (!ctx.onParsed || !cachePath) throw new Error('原文保存尚未登记。');
+    return { file: absFile, status: 'parsed', attempts: 0, convertedBy: converter.name };
+  }
+
+  // A location may have been confirmed while the async converter was running.
+  // Recheck before a model call so the newly confirmed old Wiki wins.
+  if (!ctx.force && !version) {
+    const confirmed = ctx.library.findBySource({ type: 'file', value: absFile });
+    if (confirmed) return { file: absFile, status: 'skipped', id: confirmed.id, wikiPath: confirmed.wikiPath, attempts: 0,
+      reason: `already ingested as ${confirmed.id}` };
+  }
+  const finalReview = reviewLocation(); if (finalReview) return finalReview;
+  ctx.onStage?.('整理 Wiki');
   // hydrate（带 429 退避）。把重试逻辑内联是为了让 attempts 在失败路径也能正确传出。
-  const filename = path.basename(absFile);
+  const filename = version?.metadata.title ?? path.basename(absFile);
   const maxRetries = 3;
   let attempts = 0;
   let entry: Entry | null = null;
   for (let attempt = 1; attempt <= maxRetries + 1; attempt++) {
+    access.check();
+    const tagReview = reviewVersionTags(attempts); if (tagReview) return tagReview;
     attempts = attempt;
+    access.attempts = attempts;
     try {
       entry = await ctx.hydrator.hydrate({
+        signal: ctx.signal,
         rawContent: convOut.content,
         collectionId: ctx.collection,
         source: {
           type: 'file',
           value: absFile,
           convertedBy: converter.name,
+          ...(convertedVersion ? { convertedVersion } : {}),
           ...(cachePath ? { cachePath } : {}),
+          ...(original ? { original } : {}),
         },
         linkCandidates: ctx.existingEntries,
         filenameHint: filename,
       });
       break;
     } catch (err) {
+      access.check();
+      if (err instanceof SourceAccessDeniedError) throw err;
       const status = (err as { status?: number })?.status;
       if (status === 429 && attempt <= maxRetries) {
         // 1s, 2s, 4s ...
-        await new Promise((r) => setTimeout(r, 2 ** (attempt - 1) * 1000));
+        await delay(2 ** (attempt - 1) * 1000, undefined, { signal: ctx.signal });
         continue;
       }
       const reason = status
@@ -305,26 +515,44 @@ export async function processJob(absFile: string, ctx: ProcessJobCtx): Promise<F
     throw new Error('processJob: unreachable hydrate fallthrough');
   }
 
+  access.check();
+  // A user can confirm a location while hydration is in flight. The already
+  // incurred request cannot be undone, but its result must not create a duplicate.
+  if (!ctx.force && !version) {
+    const confirmed = ctx.library.findBySource({ type: 'file', value: absFile });
+    if (confirmed) return { file: absFile, status: 'skipped', id: confirmed.id, wikiPath: confirmed.wikiPath, attempts,
+      reason: `already ingested as ${confirmed.id}; model result not saved` };
+  }
   // subpath 由调用方（watcher / batch）决定。hydrator 不感知文件系统布局，所以
   // 在 hydrate 返回后把 subpath 钉到 entry 上；老路径（ctx.subpath 缺省）entry
   // 落 collection 根，保持向后兼容。
   if (ctx.subpath !== undefined) {
     entry = { ...entry, subpath: ctx.subpath };
   }
+  if (version) {
+    entry = { ...entry, id: `version-${version.metadata.requestId}`, collection: ctx.collection, subpath: ctx.subpath,
+      tags: [...version.metadata.tags], pithTags: version.metadata.tagState, versionOf: version.metadata.parent,
+      source: { type: 'file', value: absFile, convertedBy: 'wiki-version-snapshot' } };
+  }
 
-  // id 冲突避让：
-  //   - 如果是 --force 覆盖同一个文件、且新 id 与旧 id 相同 → 直接用，不避让
-  //   - 否则：把已有 id 视作占用，自动追加 -2 / -3 后缀
-  const isOverwriteOfSelf = priorEntry?.id === entry.id;
-  const finalId = isOverwriteOfSelf ? entry.id : claimUniqueId(entry.id, ctx.claimedIds);
+  // Explicit reprocessing creates another version; never overwrite a prior Wiki.
+  const finalId = claimUniqueId(entry.id, ctx.claimedIds);
   if (finalId !== entry.id) {
     entry = { ...entry, id: finalId };
   }
   ctx.claimedIds.add(finalId);
 
   try {
-    ctx.library.put(entry);
+    ctx.onStage?.('保存 Wiki');
+    access.check();
+    if (ctx.wikiVersion) readWikiVersionSnapshot(ctx.library.getWikiRoot(), absFile, ctx.wikiVersion);
+    const tagReview = reviewVersionTags(attempts); if (tagReview) return tagReview;
+    if (retained !== undefined && ctx.parsedSource) readParsedSource(ctx.library.getWikiRoot(), ctx.parsedSource);
+    entry = ctx.library.putNew(entry);
+    ctx.claimedIds.add(entry.id);
   } catch (err) {
+    access.check();
+    if (err instanceof SourceAccessDeniedError || err instanceof ProcessingAccessError) throw err;
     return {
       file: absFile,
       status: 'failed',
@@ -338,7 +566,8 @@ export async function processJob(absFile: string, ctx: ProcessJobCtx): Promise<F
   return {
     file: absFile,
     status: 'ok',
-    id: finalId,
+    id: entry.id,
+    wikiPath: entry.wikiPath,
     attempts,
     convertedBy: converter.name,
     cacheHit,
@@ -352,6 +581,12 @@ export function formatResultLine(n: number, total: number, r: FileResult): strin
     r.attempts > 1 ? `, ${r.attempts - 1} retr${r.attempts > 2 ? 'ies' : 'y'}` : '';
   const cacheNote = r.cacheHit ? ' (cache hit)' : '';
   switch (r.status) {
+    case 'waiting':
+    case 'blocked':
+    case 'location_review':
+      return `${counter} ${file} … ${r.reason}`;
+    case 'parsed':
+      return `${counter} ${file} ✓ source text saved (Wiki not requested)`;
     case 'ok':
       return `${counter} ${file} ✓ ingested as ${r.id}${cacheNote}${retryNote}`;
     case 'skipped':

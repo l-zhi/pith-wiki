@@ -1,6 +1,8 @@
 # 技术方案：路线 A —— 用 pi-agent-core 替换 agent loop（tracer bullet + 落地计划）
 
-状态：**已接线到桌面端对话路径，开关默认关**（`agentImpl: 'pi-core'` 才启用；默认仍是 pith 内置 loop）
+当前状态（2026-11-11）：**桌面端普通 API 对话固定使用 pi-agent-core**，不再受 `agentImpl` / `PITH_WIKI_AGENT_IMPL` 旧实验开关影响，不在初始化失败时回退到旧循环。配置错误仅阻止创建 API 对话，资料阅读和设置仍可用。Wiki 结构化生成仍复用原有 HydrationService。自动审稿已退役，历史字段、REVIEW.md 和轨迹保留；Engine 聊天委托工厂已移除，历史会话可 [显式选择 API 后继续](session-api-continuation.md)，原消息与旧模型信息保留。已接入 [输入预算与历史摘要](conversation-context.md)，原消息不替换。旧循环与终端/聊天委托实现已退役，相关行为回归使用真实 pi 循环。逐回复请求模型已接通历史与实时展示。真实模型摘要质量及真实验收仍见 [重构执行清单](refactor-execution-todo.md) P2/P7，整体运行时重构尚未完成。
+
+以下为 2026-07 的实验与阶段验证记录，其中“默认关闭”“开关分流”等描述仅反映当时状态，以本段及执行清单为准。
 分支：`research/pi-harness-migration` · 日期：2026-07-27
 上游依据：`docs/research-pi-harness-migration.md`（成本/能力分析）、`docs/PRD-pi-integration.md`（C 与 B）
 

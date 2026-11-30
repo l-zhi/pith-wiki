@@ -1,14 +1,14 @@
 /**
  * 数据安全模块集成测试：wrapClientWithSecurity 的出站脱敏 / 入站还原、
  * block 拒发、hydration 端到端（脱敏出站 → 占位符响应 → 还原落 entry）、
- * Agent 在 SecurityBlockError 时的历史回滚。
+ * 对话历史回滚另由 desktop/tests/piCoreAgent.test.ts 验证。
  */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import http from 'node:http';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type OpenAI from 'openai';
-import type { ChatCompletionMessageParam } from 'openai/resources/chat/completions';
 import {
   compilePresets,
   Sanitizer,
@@ -18,7 +18,9 @@ import {
 import { loadSecurityRules } from '../src/security/index.js';
 import { HydrationService } from '../src/wiki/hydration.js';
 import { LibraryService } from '../src/wiki/library.js';
-import { Agent } from '../src/llm/agent.js';
+import { createClient } from '../src/llm/client.js';
+import { previewConfigFile } from '../src/config.js';
+import { createSecurityHooks } from '../src/security/hooks.js';
 
 const PHONE = '13800138000';
 
@@ -55,7 +57,51 @@ beforeEach(() => {
 });
 afterEach(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
 
+it('keeps built-in masking active in both read-only transports without creating security templates', async () => {
+  let sent = '';
+  const server = http.createServer((req, res) => {
+    req.setEncoding('utf8'); req.on('data', part => { sent += part; });
+    req.on('end', () => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(finalResp('Saved [PHONE_1]')));
+    });
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const address = server.address(); if (!address || typeof address === 'string') throw new Error('fixture server unavailable');
+    const rules = path.join(tmpDir, 'missing-profile/security.json');
+    const config = previewConfigFile({}, { workspaceRoot: tmpDir, wikiRoot: path.join(tmpDir, 'wiki'),
+      apiKey: 'fixture-key', activeProvider: '', baseURL: `http://127.0.0.1:${address.port}/v1`, model: 'fixture',
+      readOnly: true, securityEnabled: true, securityRulesFiles: [rules] });
+    const notices: string[] = [];
+    const hooks = createSecurityHooks(config, message => notices.push(message))!;
+    expect(hooks.maskText(PHONE)).toBe('[PHONE_1]');
+    expect(hooks.restoreText('[PHONE_1]')).toBe(PHONE);
+    const client = createClient(config, { purpose: 'hydration', onSecurityNotice: message => notices.push(message) });
+    const result = await client.chat.completions.create({ model: 'fixture', messages: [{ role: 'user', content: PHONE }] });
+    expect(sent).not.toContain(PHONE); expect(sent).toContain('[PHONE_1]');
+    expect(result.choices[0].message.content).toBe(`Saved ${PHONE}`);
+    expect(fs.readdirSync(tmpDir)).toEqual([]);
+    expect(notices.some(message => message.includes('initialized'))).toBe(false);
+  } finally {
+    server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve()));
+  }
+});
+
 describe('wrapClientWithSecurity — 出站脱敏 / 入站还原', () => {
+  it('external tool descriptions, schema consts and property names pass through outbound filtering', async () => {
+    const { client, seen } = makeMockClient([finalResp('done')]);
+    wrapClientWithSecurity(client, maskAllSanitizer(), { onNotice: () => {} });
+    const tools = [{ type: 'function', function: { name: 'mcp_fixture', description: `Find ${PHONE}`,
+      parameters: { type: 'object', properties: { [PHONE]: { const: PHONE } }, required: [PHONE] } } }];
+    const original = JSON.stringify(tools);
+    await client.chat.completions.create({ model: 'm', messages: [{ role: 'user', content: 'use tool' }], tools } as never);
+    expect(JSON.stringify(seen[0])).not.toContain(PHONE);
+    expect(JSON.stringify(seen[0].tools)).toContain('[PHONE_1]');
+    expect(JSON.stringify(tools)).toBe(original);
+    expect(seen[0].messages[0].content).toContain('Privacy note');
+  });
+
   it('出站 messages 被脱敏并注入占位符保留指令；响应 content 被还原', async () => {
     const { client, seen } = makeMockClient([finalResp('记下了，号码是 [PHONE_1]')]);
     const notices: string[] = [];
@@ -156,37 +202,5 @@ describe('hydration 端到端 — 脱敏出站、还原落 entry', () => {
     // hydrate 返回的 entry 已还原
     expect(entry.summary).toContain(PHONE);
     expect(entry.content).toContain(PHONE);
-  });
-});
-
-describe('Agent — SecurityBlockError 历史回滚', () => {
-  it('block 命中时本轮 user 消息被弹出，会话可继续', async () => {
-    const rulesFile = path.join(tmpDir, 'security.json');
-    fs.writeFileSync(
-      rulesFile,
-      JSON.stringify({ rules: [{ pattern: '违禁词', action: 'block' }] }),
-      'utf8',
-    );
-    const { client } = makeMockClient([finalResp('ok')]);
-    wrapClientWithSecurity(client, maskAllSanitizer(rulesFile), { onNotice: () => {} });
-
-    const ctx = {
-      config: {} as never,
-      library: {} as never,
-      assembler: {} as never,
-      hydrator: {} as never,
-      converterRegistry: {} as never,
-      converterCache: {} as never,
-    };
-    const agent = new Agent(client as never, 'test-model', ctx as never);
-    const internal = agent as unknown as { messages: ChatCompletionMessageParam[] };
-    const baseLen = internal.messages.length; // 仅 system prompt
-
-    await expect(agent.send('这句话包含违禁词')).rejects.toThrow(SecurityBlockError);
-    expect(internal.messages).toHaveLength(baseLen);
-
-    // 回滚后正常提问可以继续
-    const reply = await agent.send('正常提问');
-    expect(reply).toBe('ok');
   });
 });

@@ -1,5 +1,7 @@
 # Architecture
 
+> Historical terminal architecture. The Ink UI, command entry points and old Agent loop below have been retired. Current desktop entry points and compatibility boundaries are documented in [desktop-entrypoints.md](desktop-entrypoints.md); current scope and evidence are in [refactor-execution-todo.md](refactor-execution-todo.md).
+
 > Companion docs: [PRD](./PRD.md) · [Roadmap](./roadmap.md)
 
 ## 1. Layering overview
@@ -126,7 +128,7 @@ Agent.send()
 - **Token budget**: `maxTokens × 4 chars/token × 0.7` — leaves 30% headroom for the rest of the conversation.
 - **Truncation**: an entry that alone exceeds the budget is skipped; at least the top seed is preserved.
 
-### 3.4 Agent ([src/llm/agent.ts](../src/llm/agent.ts))
+### 3.4 Agent (historical `src/llm/agent.ts`, removed)
 
 - **Loop condition**: `tool_calls.length > 0`. **Don't trust `finish_reason`.**
 - **Serial execution**: p-queue concurrency 1; simplifies error propagation.

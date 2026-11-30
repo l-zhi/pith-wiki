@@ -1,18 +1,13 @@
-/**
- * Agent 的 @-mention scope 贯穿：验证本轮 scope
- *   1. 被注入成一条 "[Scoped context …]" preamble（钉死保证）
- *   2. 传到 wiki_query → ctx.assembler.query 时带上 scope（持续收窄）
- *   3. send() 结束后 currentScope 复位为 null
- *
- * 用 mock client（先回一个 wiki_query tool_call，再回最终文本）+ 真实
- * LibraryService/ContextAssembler（spy 其 query 捕获 scope）。
- */
+/** Real pi loop, shared scope preamble and real Wiki handlers. */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import type { ChatCompletionMessageParam } from 'openai/resources/chat/completions';
-import { Agent } from '../src/llm/agent.js';
+import { PiCoreAgent } from '../desktop/src/engine/piCoreAgent.js';
+import { buildScopePreamble, toToolSpecs } from '../desktop/src/engine/piCoreWiring.js';
+import { wikiQueryTool } from '../src/tools/wiki_query.js';
+import type { ToolContext } from '../src/tools/index.js';
+import { createModels, fauxProvider, fauxAssistantMessage, fauxToolCall, fauxText } from '@earendil-works/pi-ai';
 import { LibraryService } from '../src/wiki/library.js';
 import { ContextAssembler, type QueryScope } from '../src/wiki/assembler.js';
 import type { Entry } from '../src/wiki/types.js';
@@ -40,54 +35,22 @@ function entry(o: Partial<Entry>): Entry {
   };
 }
 
-/** 队列式 mock：按顺序吐 completion；记录每次 messages 入参。 */
-function mockClient(responses: unknown[]) {
-  let i = 0;
-  return {
-    chat: {
-      completions: {
-        create: async () => responses[i++],
-      },
-    },
-  };
-}
-
-function toolCallResp(name: string, args: object) {
-  return {
-    choices: [
-      {
-        message: {
-          role: 'assistant',
-          content: '',
-          tool_calls: [
-            { id: 'call_1', type: 'function', function: { name, arguments: JSON.stringify(args) } },
-          ],
-        },
-      },
-    ],
-  };
-}
-function finalResp(text: string) {
-  return { choices: [{ message: { role: 'assistant', content: text } }] };
-}
-
 function buildAgent(assembler: ContextAssembler) {
-  const ctx = {
-    config: {} as never,
-    library: lib,
-    assembler,
-    hydrator: {} as never,
-    converterRegistry: {} as never,
-    converterCache: {} as never,
-  };
-  const client = mockClient([
-    toolCallResp('wiki_query', { query: 'agent design', max_tokens: 4000 }),
-    finalResp('done'),
+  const ctx = { config: { wikiRoot: tmpDir, workspaceRoot: tmpDir, queueStatePath: path.join(tmpDir, 'queue.json') },
+    library: lib, assembler } as ToolContext;
+  const faux = fauxProvider(); const models = createModels(); models.setProvider(faux.provider);
+  faux.setResponses([
+    fauxAssistantMessage([fauxToolCall('wiki_query', { query: 'agent design', max_tokens: 4000 }, { id: 'query' })], { stopReason: 'toolUse' }),
+    fauxAssistantMessage([fauxText('done')]),
+    fauxAssistantMessage([fauxToolCall('wiki_query', { query: 'agent design', max_tokens: 4000 }, { id: 'query-next' })], { stopReason: 'toolUse' }),
+    fauxAssistantMessage([fauxText('next')]),
   ]);
-  return new Agent(client as never, 'test-model', ctx as never);
+  return new PiCoreAgent({ models, model: faux.getModel() as never, systemPrompt: 'test', tools: [],
+    getTools: async scope => toToolSpecs([wikiQueryTool], { ...ctx, scope }),
+    buildScopePreamble: (question, scope) => buildScopePreamble(ctx, question, scope) });
 }
 
-describe('Agent — @-mention scope 贯穿', () => {
+describe('PiCoreAgent — @-mention scope 贯穿', () => {
   it('集合 scope 注入 preamble，并传到 wiki_query 的 assembler.query', async () => {
     lib.put(entry({ id: 'in-tech', collection: 'tech', title: 'agent design' }));
     lib.put(entry({ id: 'in-life', collection: 'life', title: 'agent design' }));
@@ -101,7 +64,7 @@ describe('Agent — @-mention scope 贯穿', () => {
     };
 
     const agent = buildAgent(assembler);
-    const scope: QueryScope = { collections: ['tech'], entryIds: [] };
+    const scope = { collections: ['tech'], folders: [], entryIds: [] };
     await agent.send('@tech/ 总结 agent design', { scope });
 
     // assembler.query 至少被调用两次（preamble + wiki_query），每次都带集合 scope
@@ -109,7 +72,7 @@ describe('Agent — @-mention scope 贯穿', () => {
     for (const s of seen) expect(s?.collections).toEqual(['tech']);
 
     // preamble 作为一条 user 消息注入，且只含 tech 集合内容
-    const msgs = (agent as unknown as { messages: ChatCompletionMessageParam[] }).messages;
+    const msgs = agent.exportHistory() as Array<{ role: string; content: string }>;
     const preamble = msgs.find(
       (m) => m.role === 'user' && typeof m.content === 'string' && m.content.startsWith('[Scoped context'),
     );
@@ -118,8 +81,10 @@ describe('Agent — @-mention scope 贯穿', () => {
     expect(text).toContain('in-tech');
     expect(text).not.toContain('in-life');
 
-    // send 结束后 scope 复位
-    expect((agent as unknown as { currentScope: unknown }).currentScope).toBeNull();
+    // Next turn gets fresh unscoped tools rather than a stale mutable scope.
+    seen.length = 0;
+    await agent.send('普通问题');
+    expect(seen).toEqual([undefined]);
   });
 
   it('无 scope 时不注入 preamble，assembler.query 收到 undefined', async () => {
@@ -134,7 +99,7 @@ describe('Agent — @-mention scope 贯穿', () => {
     const agent = buildAgent(assembler);
     await agent.send('普通问题', {});
 
-    const msgs = (agent as unknown as { messages: ChatCompletionMessageParam[] }).messages;
+    const msgs = agent.exportHistory() as Array<{ role: string; content: string }>;
     expect(
       msgs.some((m) => typeof m.content === 'string' && m.content.startsWith('[Scoped context')),
     ).toBe(false);

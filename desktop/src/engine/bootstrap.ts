@@ -1,3 +1,4 @@
+import { isRecoveryReadRequest } from '../shared/protocol.js';
 /**
  * Engine —— pith 桌面端唯一的核心宿主进程（Electron utilityProcess，ADR-0006）。
  *
@@ -12,45 +13,59 @@
  */
 
 import fs from 'node:fs';
-import os from 'node:os';
+import { createTelemetry } from '@core/telemetry.js';
 import path from 'node:path';
-import { resolveExecutable as resolveBinaryPath, withCurrentPath } from '@core/runtime/commandEnvironment.js';
+import { createHash } from 'node:crypto';
 import { runSkillCommandProbe } from './skillCommandProbe.js';
+import { previewWatchFolder, mergeWatchDirectory, assertWatchFolderOverlap } from './watchFolders.js';
+import { imageTextConverter, sourceAvailabilityChecker, watchPlaceholderResolver, sourceBytesReader } from './imageText.js';
+import { retainedImagePath } from '@core/wiki/imageSource.js';
+import { WeReadClient, WEREAD_GATEWAY } from '@core/skills/weread.js';
+import { LarkClient, LarkError } from '@core/skills/lark.js';
+import { createWikiDraft, readWikiDraft, saveWikiDraft, listWikiHistory, readWikiHistory } from '@core/wiki/edit.js';
+import { previewSourceLocation, confirmSourceLocation, canConfirmSourceLocation, observeSourceLocations } from '@core/wiki/sourceLocations.js';
+import { readWikiExport } from '@core/wiki/export.js';
+import { enqueueWikiVersion, previewWikiVersion } from '@core/wiki/versions.js';
+import { resolveSourceWiki, listSourceDocuments, readSourceDocument, searchSourceDocuments, type SourceDocument } from '@core/wiki/sourceDocuments.js';
 
 import {
   loadConfigFromEnv,
+  ConfigSchema,
+  previewConfigFile,
+  applyConfigSecrets,
   ensureWikiRoot,
   ensureQueueDirs,
-  pickHydrationProvider,
-  resolveProviderEntry,
   type Config,
-  type ProviderConfig,
 } from '@core/config.js';
+import { configFilePath, configRevision, readConfigForUpdate, readConfigSnapshot, saveConfigSnapshot, type ConfigSnapshot } from '@core/configFile.js';
+import { updateEngineConfig, readSettingsDocument, updateSettingsDocument, type SettingsHost } from './configUpdate.js';
 import { pithWikiHome } from '@core/paths.js';
-import { createClient } from '@core/llm/client.js';
-import { Agent, defaultSystemPrompt } from '@core/llm/agent.js';
-import { ClaudeCodeAgent } from './claudeCodeAgent.js';
-import { CodexAgent, readPithMcpSpec } from './codexAgent.js';
-import { PiAgent } from './piAgent.js';
-import { readCodexModelOptions, applyProviderModelSettings } from './providerModelSettings.js';
+import { acquireProfileLock } from '@core/runtime/profileLock.js';
+import { configuredBackupPaths, configuredRuntimePaths, planConfiguredBackup, inspectBackup, verifyBackup, restoreBackupCopy, readRecoverySource, openRecoveryCopy } from '@core/maintenance/backup.js';
+import { backupStoppedEngine, prepareUpdateBackup, runMaintenance, cancelMaintenance, maintenanceActive, maintenanceCopyResult } from './maintenance.js';
+import { defaultSystemPrompt } from '@core/llm/systemPrompt.js';
+import { applyProviderModelSettings } from './providerModelSettings.js';
+import { probeProvider, ProviderProbeError } from './providerProbe.js';
+import { observeTaskCompletions } from './taskCompletion.js';
 import { collectionFolders } from './collectionFolders.js';
+import { libraryGraph } from './libraryGraph.js';
+import { readEntrySource, searchLibraryCandidates, normalizeLibrarySearch, isRecentLibrarySearch, sourceDirectory } from './libraryRead.js';
+import { collectTagFacets, matchesTagFilter } from '../shared/libraryTagFilters.js';
 import { reasoningEffortsFor } from '@core/llm/modelSettings.js';
 import { PiCoreAgent } from './piCoreAgent.js';
 import { buildScopePreamble, toToolSpecs } from './piCoreWiring.js';
+import { sessionSourceReferences } from './sessionSourceAccess.js';
 import type { resolvePiModels as ResolvePiModels } from '@core/llm/piAiTransport.js';
 import { createSecurityHooks, type SecurityHooks } from '@core/security/index.js';
-import { ensurePiBridge } from './piBridgeSource.js';
-import { ReviewingAgent, type ReviewTrace } from './reviewingAgent.js';
-import { composeSystemPrompt, loadSoul, SOUL_PROMPT_HEADER } from '@core/llm/soul.js';
+import { composeSystemPrompt, loadSoul, editableSoulPath } from '@core/llm/soul.js';
 import { ALL_TOOLS, buildContext } from '@core/tools/index.js';
 import { makeSkillTool } from '@core/tools/skill.js';
 import { runCommandTool } from '@core/tools/run_command.js';
 import { httpRequestTool } from '@core/tools/http_request.js';
 import { scheduleTools } from '@core/tools/schedule.js';
 import { ScheduleStore } from '@core/schedule/store.js';
-import { ScheduleService } from '@core/schedule/service.js';
+import { ScheduleService, scheduleCalendarWindow } from '@core/schedule/service.js';
 import { ScheduledOutputAgent } from './scheduledOutputAgent.js';
-import { fireTimesBetween } from '@core/schedule/cron.js';
 import { buildSkillRegistry, SkillRegistry, loadSkill, type Skill } from '@core/skills/index.js';
 import {
   installSkillFromSource,
@@ -59,25 +74,23 @@ import {
 } from '@core/skills/install.js';
 import { listBundledSkills } from '@core/skills/bundled.js';
 import { LibraryService } from '@core/wiki/library.js';
-import { HydrationService } from '@core/wiki/hydration.js';
+import { createHydrationService, type HydrationService } from '@core/wiki/hydration.js';
 import { buildConverterPipeline } from '@core/wiki/converters/index.js';
 import { QueueStore, QueueLockedError } from '@core/wiki/queue/store.js';
 import { runQueue } from '@core/wiki/queue/runner.js';
-import { runWatcher } from '@core/wiki/queue/watcher.js';
-import { collectDashboardData } from '@core/cli/dashboardData.js';
-import { clearDead, resetDead } from '@core/cli/queueOps.js';
+import { runWatcher, resolveWatchTarget, WatcherCloseError } from '@core/wiki/queue/watcher.js';
+import { controlJob, ignoreJobs, retryDeadJobs, reuseConfirmedSourceJobs } from '@core/wiki/queue/control.js';
+import { assertTaskAccess, readTaskDigest, readTaskImage } from './taskDashboard.js';
 
 import {
   makeBridgeServer,
   type BridgeMessage,
-  type DashboardDTO,
   type EngineRequest,
   type EntryDetail,
   type EntrySummary,
   type GraphDTO,
   type MentionNodeDTO,
   type MentionTreeDTO,
-  type CliDTO,
   type ProviderDTO,
   type QueueDigestDTO,
   type ScopeDTO,
@@ -94,8 +107,17 @@ import {
   type Transport,
 } from '../shared/protocol.js';
 import { SessionStore } from './sessionStore.js';
+import { outputReferenceReads, outputReferenceCandidates, resolveOutputReferences, type OutputReferenceCandidate } from './outputReferences.js';
+import { externalReferenceFromRead } from './outputExternalReferences.js';
+import { listOutputFiles, statOutputFile, readOutputFile, outputText, outputImageDataUrl, searchOutputFiles, outputPathFromAbsolute, outputExportSource, type OutputFile } from '@core/wiki/outputFiles.js';
 import { SessionManager, type AgentFactory, type AgentLike } from './sessionManager.js';
 import { Scheduler } from './scheduler.js';
+import { McpConnections } from './mcpConnections.js';
+import { WeReadConnection } from './wereadConnection.js';
+import { LarkSetup } from './larkSetup.js';
+import { wereadGatewayTool } from '@core/tools/weread_gateway.js';
+import { larkReadTool } from '@core/tools/lark_read.js';
+import { guardEngineRequests, finishEngineShutdown, startEngineResources, EngineCleanupError } from './requestLifecycle.js';
 
 /* ───────────────────────── transport ───────────────────────── */
 
@@ -117,145 +139,96 @@ const transport: Transport = {
 /* ───────────────────────── services ───────────────────────── */
 
 interface Services {
+  recovery?: Awaited<ReturnType<typeof openRecoveryCopy>>;
+  mcpConnections: McpConnections;
+  wereadConnection: WeReadConnection;
+  larkSetup: LarkSetup;
   config: Config;
-  client: ReturnType<typeof createClient>;
-  /** 水合专属 client / model / json 能力（claude-code 聊天时指向某 openai provider）。 */
-  hydrationClient: ReturnType<typeof createClient>;
-  hydrationModel: string;
-  hydrationSupportsJson: boolean;
+  hydrator: HydrationService;
   library: LibraryService;
   converters: ReturnType<typeof buildConverterPipeline>;
   skillRegistry: SkillRegistry;
   sessions: SessionManager;
+  sessionStore: SessionStore;
   scheduleService: ScheduleService;
   scheduler: Scheduler;
   store: QueueStore;
+  runningControllers: Map<string, AbortController>;
   workerMode: 'self' | 'external' | 'off' | 'error';
   workerError?: string;
-  stop: () => void;
+  signal: AbortSignal;
+  stop: (acceptedRequests?: Promise<unknown>) => Promise<void>;
 }
 
+// Fixed at process startup; file secrets cannot switch the recovery target.
+const recoveryDirectory = process.env.PITH_WIKI_RECOVERY_COPY;
+let profileLease: ReturnType<typeof acquireProfileLock> | undefined;
 let svc: Services | null = null;
+let startupCleanupFailure: EngineCleanupError | null = null;
+let shuttingDown = false;
+const watchPreviews = new Map<string, { controller: AbortController; done: Promise<unknown> }>();
+const providerProbes = new Map<string, { controller: AbortController; done: Promise<unknown> }>();
+let cancelStartup: (() => void) | null = null;
+let preparedUpdate: { operationId: string; destination: string; targetVersion: string; lease: Awaited<ReturnType<typeof prepareUpdateBackup>> } | null = null;
+function assertEngineUsable(): void {
+  if (startupCleanupFailure) throw startupCleanupFailure;
+  profileLease?.assertOwned();
+}
 
 function emitNotice(level: 'info' | 'warning' | 'error', text: string): void {
   bridge.emit({ kind: 'engine.notice', level, text });
 }
 
-/** claude-code provider 的检索人设：引导 Claude Code 优先用 pith MCP 工具检索知识库作答。 */
-const CLAUDE_CODE_SYSTEM_PROMPT =
-  '你是 pith 本地知识库的问答助手。回答前优先调用 mcp__pith__ 工具从用户的知识库检索证据：' +
-  'wiki_query（模糊语义检索）、wiki_grep（精确/正则检索）、wiki_get（按 id 取条目）、' +
-  'wiki_list（浏览某 collection）、wiki_read_source（读条目原文）。' +
-  '基于检索到的条目作答，并在末尾标注引用到的条目标题；库中确无相关内容时如实说明。' +
-  // 外部数据源：直接用 pith 装配好的工具，别绕去读 ~/.claude/skills 下 Claude Code 自带
-  // 的 weread/lark 技能文档（那需要 Read 权限，pith 沙箱不放行，只会卡住）。
-  '查微信读书用 mcp__pith__weread_gateway 工具（先用 api_name "/_list" 发现可用接口，再按需调）；' +
-  '飞书操作用 lark-cli 命令。不要读取 ~/.claude/skills/ 下的技能文档，也不要使用 Claude Code 自带的 weread/lark 技能。';
-
-/**
- * 委托型 provider（每轮 spawn 一个本机 CLI，不走 chat.completions）。
- * 三者共用 delegateWriterPrompt / mcpConfigPath / makeDelegatedAgent 装配路径。
- */
+/** Legacy provider kinds remain readable in configuration and history. */
 export type DelegateKind = 'claude-code' | 'codex' | 'pi';
 const DELEGATE_KINDS: readonly string[] = ['claude-code', 'codex', 'pi'];
 export function isDelegateKind(kind: string | undefined): kind is DelegateKind {
   return kind !== undefined && DELEGATE_KINDS.includes(kind);
 }
-/** 委托型 CLI 的展示名（提示文案用）。 */
-const DELEGATE_LABELS: Record<DelegateKind, string> = {
-  'claude-code': 'Claude Code',
-  codex: 'Codex',
-  pi: 'pi',
-};
-/** 委托型 CLI 的默认可执行名（未配 binary 时探测/回填用）。 */
-const DELEGATE_BINARIES: Record<DelegateKind, string> = {
-  'claude-code': 'claude',
-  codex: 'codex',
-  pi: 'pi',
-};
-
 async function initServices(): Promise<Services> {
-  const home = pithWikiHome();
-  fs.mkdirSync(home, { recursive: true });
+  assertEngineUsable();
+  if (shuttingDown) throw new Error('Engine is stopping');
+  const recovery = recoveryDirectory ? await openRecoveryCopy(recoveryDirectory) : undefined;
+  const home = recovery?.home ?? path.resolve(pithWikiHome());
+  // Anchor relative launch selections before chdir. Settings reloads and service
+  // replacements must keep using the same profile/config, not home/home/config.json.
+  if (!recovery) {
+    const selectedConfig = configFilePath();
+    process.env.PITH_WIKI_HOME = home;
+    process.env.PITH_WIKI_CONFIG_PATH = selectedConfig;
+  }
+  let workingDirectory = home;
+  let createHome = false;
+  if (!recovery && !fs.existsSync(home)) {
+    const snapshot = readConfigSnapshot();
+    if (previewConfigFile(snapshot.data).readOnly) {
+      // An absent read-only profile must not be created. Only an explicitly
+      // selected absolute workspace can supply its relative-path base.
+      const workspace = process.env.PITH_WIKI_WORKSPACE ?? snapshot.data.workspaceRoot;
+      if (typeof workspace !== 'string' || !path.isAbsolute(workspace))
+        throw new Error('只读资料目录不存在，请配置一个可访问的绝对工作区路径。');
+      workingDirectory = workspace;
+    } else createHome = true;
+  }
   try {
-    process.chdir(home); // 全局单工作区：cwd 回退 = ~/.pith-wiki
-  } catch {
-    /* chdir 失败保持原 cwd */
+    if (createHome) fs.mkdirSync(home, { recursive: true });
+    process.chdir(workingDirectory);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    throw new Error(`无法打开资料目录，未启动资料处理。请检查目录和访问权限${code ? `（${code}）` : ''}。`, { cause: error });
   }
 
-  const config = loadConfigFromEnv();
+  // A normal readOnly host can still save settings/conversations. Only the
+  // strictly restricted recovery Engine is exempt from profile ownership.
+  if (!recovery && !profileLease) profileLease = acquireProfileLock(home);
+  const config = recovery?.config ?? loadConfigFromEnv();
+  const connectionConfig = recovery ? path.join(recovery.home, 'config.json') : configFilePath();
+  const mcpConnections = new McpConnections(connectionConfig, config.workspaceRoot, (operationId, authorization) =>
+    bridge.emit({ kind: 'mcp.authorization', operationId, ...authorization }));
   ensureWikiRoot(config);
 
-  const client = createClient(config, {
-    onSecurityNotice: (msg, kind) =>
-      emitNotice(kind === 'warning' ? 'warning' : 'info', `🔒 ${msg}`),
-  });
-  // 水合专属 client。两条理由必须与聊天 client 分开建：
-  //   1. 聊天 provider 是委托型 CLI（claude-code/codex/pi）时，后台水合 / digest 仍要走一个
-  //      API provider（委托型 CLI 不能做批量 JSON 水合）；
-  //   2. 聊天 transport 可能是 pi-ai，而水合依赖 `response_format: json_object`（pi-ai 没有）
-  //      —— `purpose:'hydration'` 强制回落到 openai SDK。
-  let hydrationClient = createClient(config, {
-    purpose: 'hydration',
-    onSecurityNotice: (msg, kind) =>
-      emitNotice(kind === 'warning' ? 'warning' : 'info', `🔒 ${msg}`),
-  });
-  let hydrationModel = config.model;
-  let hydrationBaseURL = config.baseURL;
-  let hydrationSupportsJson = config.supportsJsonMode;
-  if (config.providerKind !== 'openai') {
-    const he = pickHydrationProvider(config);
-    if (he) {
-      const r = resolveProviderEntry(he);
-      hydrationClient = createClient(
-        { ...config, ...r },
-        {
-          purpose: 'hydration',
-          onSecurityNotice: (msg, kind) =>
-            emitNotice(kind === 'warning' ? 'warning' : 'info', `🔒 ${msg}`),
-        },
-      );
-      hydrationModel = r.model;
-      hydrationBaseURL = r.baseURL;
-      hydrationSupportsJson = r.supportsJsonMode;
-    } else {
-      emitNotice(
-        'warning',
-        `聊天用的是 ${config.providerKind}，但没有可做水合的 API provider —— 后台水合会失败。请在设置里加一个 OpenAI 兼容 provider。`,
-      );
-    }
-  }
-  console.log(
-    `[pith/route] hydration → model=${hydrationModel} baseURL=${hydrationBaseURL} json=${hydrationSupportsJson}`,
-  );
-  // 审稿专用 client：reviewProvider 指向 openai → 建独立 client，reviewer 走它；
-  // 指向委托型 CLI（claude-code/codex）→ 保持 null，agentFactory 用该 CLI 造 reviewer（每轮 spawn）；
-  // 未配 / 指向不存在的 provider → null → reviewer 与 writer 同 provider（见 agentFactory）。
-  let reviewClient: ReturnType<typeof createClient> | null = null;
-  let reviewModel = '';
-  if (config.reviewProvider) {
-    const re = config.providers[config.reviewProvider];
-    if (re && (re.kind ?? 'openai') === 'openai') {
-      const r = resolveProviderEntry(re);
-      reviewClient = createClient(
-        { ...config, ...r },
-        {
-          onSecurityNotice: (msg, kind) =>
-            emitNotice(kind === 'warning' ? 'warning' : 'info', `🔒 ${msg}`),
-        },
-      );
-      reviewModel = r.model;
-      // baseURL 从 resolve 结果读（ChatClient 是传输抽象，不再暴露端点字段）。
-      console.log(`[pith/route] reviewer → model=${reviewModel} baseURL=${r.baseURL}`);
-    } else if (!re) {
-      emitNotice(
-        'warning',
-        `审稿 provider "${config.reviewProvider}" 不存在 —— 审稿将回退为与聊天同模型。`,
-      );
-    }
-    // else：re 是委托型 CLI → 合法，由 agentFactory 造 reviewer，无需 client、无警告。
-  }
   const library = new LibraryService(config.wikiRoot, {
+    persist: !config.readOnly,
     ignoredDirs: [config.outputDir],
     // 解析失败的 .md 不再静默消失——报到通知区，用户能看到「哪个文件、为什么没进库」。
     onWarn: (m) => emitNotice('warning', `library: ${m}`),
@@ -263,8 +236,9 @@ async function initServices(): Promise<Services> {
   const converters = buildConverterPipeline({
     wikiRoot: config.wikiRoot,
     cacheConverted: config.cacheConverted,
+    extras: process.platform === 'darwin' && process.env.PITH_IMAGE_TEXT_HELPER ? [imageTextConverter(process.env.PITH_IMAGE_TEXT_HELPER)] : [],
   });
-  const soul = loadSoul({ soulFile: config.soulFile, workspaceRoot: config.workspaceRoot });
+  const soul = recovery ? { content: '', sources: [] } : loadSoul({ soulFile: config.soulFile, workspaceRoot: config.workspaceRoot });
   const skillRegistry = await buildSkillRegistry({
     skillDirs: config.skillDirs,
     onWarn: (m) => emitNotice('warning', `skill: ${m}`),
@@ -272,120 +246,58 @@ async function initServices(): Promise<Services> {
 
   /* —— 队列 worker + watcher（同 REPL 装配） —— */
   const store = new QueueStore(config.queueStatePath);
-  let workerMode: Services['workerMode'] = config.queueAutoStart ? 'self' : 'off';
+  const runningControllers = new Map<string, AbortController>();
+  let workerDone: Promise<unknown> = Promise.resolve();
+  let watcherDone: Promise<unknown> = Promise.resolve();
+  const backgroundErrors: unknown[] = [];
+  let workerMode: Services['workerMode'] = config.queueAutoStart && !config.readOnly ? 'self' : 'off';
   let workerError: string | undefined;
   const ac = new AbortController();
+  const wereadConnection = new WeReadConnection(connectionConfig, library, store, () => {
+    if (ac.signal.aborted || config.readOnly || workerMode !== 'self') throw new Error('WeRead import read_only');
+  });
+  const larkSetup = new LarkSetup(config.workspaceRoot, (operationId, authorization) =>
+    bridge.emit({ kind: 'lark.authorization', operationId, authorization }), undefined, undefined, connectionConfig, {
+      library, queue: store, assertWritable: () => { if (ac.signal.aborted || config.readOnly || workerMode !== 'self') throw new LarkError('read_only'); },
+    });
   let release: (() => void) | null = null;
-  if (config.queueAutoStart) {
-    ensureQueueDirs(config);
-    try {
-      release = store.acquireLock();
-      const hydrator = new HydrationService(
-        hydrationClient,
-        hydrationModel,
-        library,
-        hydrationSupportsJson,
-      );
-      void runQueue({
-        store,
-        hydrator,
-        library,
-        converterRegistry: converters.registry,
-        cache: converters.cache,
-        concurrency: config.queueConcurrency,
-        maxAttempts: config.queueMaxAttempts,
-        backoffMs: [5_000, 30_000, 120_000],
-        logDir: config.queueLogDir,
-        signal: ac.signal,
-        log: () => {},
-        idleBehavior: 'wait',
-      }).catch((err: Error) => {
-        emitNotice('error', `queue worker crashed: ${err.message}`);
-      });
-      if (config.watchAutoStart && config.watchDirs.length > 0) {
-        void runWatcher({
-          store,
-          targets: config.watchDirs,
-          safety: {
-            workspaceRoot: config.workspaceRoot,
-            wikiRoot: config.wikiRoot,
-            maxPayloadBytes: config.maxToolPayloadBytes,
-            readOnly: config.readOnly,
-            additionalReadPaths: config.additionalReadPaths,
-          },
-          signal: ac.signal,
-          extensions: converters.registry.extensions(),
-          log: () => {},
-        }).catch((err: Error) => emitNotice('error', `watcher failed: ${err.message}`));
-      }
-    } catch (err) {
-      if (err instanceof QueueLockedError) {
-        workerMode = 'external';
-        emitNotice('info', `queue: external process holds the lock (pid=${err.lockingPid})`);
-      } else {
-        workerMode = 'error';
-        workerError = (err as Error).message;
-        emitNotice('error', `queue lock failed: ${workerError}`);
-      }
-    }
-  }
-
   /* —— 定时任务（触发宿主 = 本 engine） —— */
   const scheduleService = new ScheduleService(new ScheduleStore(config.scheduleStatePath));
 
-  /* —— pi-core 的安全钩子。client 层的 monkey-patch 覆盖不到 pi-agent-core
-   * （它不走 chat.completions），所以脱敏/还原要显式接。与 chat client 同生命周期：
-   * 一个 engine 一份占位符映射表，跨会话稳定可还原（与现状语义一致）。 */
-  const securityHooks: SecurityHooks | undefined =
-    config.agentImpl === 'pi-core'
-      ? createSecurityHooks(config, (msg, kind) =>
-          emitNotice(kind === 'warning' ? 'warning' : 'info', `🔒 ${msg}`),
-        )
-      : undefined;
-
-  /* —— pi-core agent loop（可选实现，config.agentImpl='pi-core'）——
-   * 在这里一次性解析 models/model：pi-agent-core 构造时就要 model，而内建 provider 路径
-   * 是异步的（动态 import）。只有开了这个开关才付这笔（~130ms + 依赖加载）。
-   *
-   * 仅对 openai 类 provider 有意义：委托型 CLI（claude-code/codex/pi）本身就是**完整的
-   * agent**（自带 loop 和模型），没有「把 pi 的 loop 塞进 claude 里」这回事，agentFactory
-   * 的委托分支也优先于这里。所以 providerKind 非 openai 时直接跳过——否则会拿委托型
-   * provider 的占位 baseURL 去解析一个永远用不上的 model，白付初始化还让日志误导人。 */
+  // Desktop API conversations always use pi; legacy config values remain readable.
+  const securityHooks: SecurityHooks | undefined = createSecurityHooks(config, (msg, kind) =>
+    emitNotice(kind === 'warning' ? 'warning' : 'info', `🔒 ${msg}`));
   let piCoreRuntime: Awaited<ReturnType<typeof ResolvePiModels>> | null = null;
-  if (config.agentImpl === 'pi-core' && config.providerKind !== 'openai') {
-    emitNotice(
-      'warning',
-      `agentImpl=pi-core 已忽略：当前对话 provider 是 ${config.providerKind}（委托型 CLI 自带 agent loop）。` +
-        `想用 pi-core，请把「对话模型」切到一个 OpenAI 兼容 provider。`,
-    );
-    console.log(
-      `[pith/route] agent loop → pi-core 已忽略（providerKind=${config.providerKind} 是委托型 CLI）`,
-    );
-  } else if (config.agentImpl === 'pi-core') {
+  let piCoreError = 'API 对话模型尚未配置，请在设置中选择模型。';
+  if (!recovery && config.providerKind === 'openai') {
     try {
-      // 动态 import：静态引用会把 pi-ai（~130ms 加载 + 一串厂商 SDK）拉进 engine 的启动
-      // 路径，连默认的 agentImpl='pith' 用户都要付。electron-vite 也会因此警告
-      // 「dynamic import will not move module into another chunk」——那条警告说的就是
-      // client.ts 里的惰性 import 被这里的静态 import 抵消了。
       const { resolvePiModels } = await import('@core/llm/piAiTransport.js');
       piCoreRuntime = await resolvePiModels(config);
-      console.log(
-        `[pith/route] agent loop → pi-agent-core | model=${config.model} custom=${piCoreRuntime.custom}`,
-      );
+      console.log(`[pith/route] agent loop → pi-agent-core | model=${config.model} custom=${piCoreRuntime.custom}`);
     } catch (err) {
-      emitNotice(
-        'error',
-        `pi-core agent 初始化失败，本次回退到 pith 内置 loop：${(err as Error).message}`,
-      );
+      piCoreError = `API 对话模型初始化失败，请检查模型配置：${(err as Error).message}`;
+      // Reading existing documents and correcting settings must remain available.
+      emitNotice('error', piCoreError);
     }
   }
 
+  const chatRuntime = piCoreRuntime ? {
+    kind: 'api' as const,
+    id: createHash('sha256').update(JSON.stringify([config.activeProvider, config.model, config.baseURL, config.piProvider ?? ''])).digest('hex'),
+    provider: config.activeProvider || 'API', model: config.model,
+  } : undefined;
+
   /* —— SessionManager —— */
+  const telemetry = await createTelemetry({ ...config.telemetry,
+    apiKey: config.telemetry?.apiKeyEnv ? process.env[config.telemetry.apiKeyEnv] ?? config.secrets[config.telemetry.apiKeyEnv] : undefined });
+  const hydrator = createHydrationService(config, library, { telemetry,
+    onSecurityNotice: (msg, kind) => emitNotice(kind === 'warning' ? 'warning' : 'info', `🔒 ${msg}`),
+  });
   const sessionStore = new SessionStore(path.join(home, 'sessions'));
-  const agentFactory: AgentFactory = (sessionId, approvals, origin, reviewMode, scheduledOutput) => {
-    // 写文件落点：知识库 output collection 的绝对路径（claude-code 会漏掉 wiki-data 这层）。
+  const agentFactory: AgentFactory = (sessionId, approvals, origin, scheduledOutput) => {
+    // 写文件落点：知识库 output collection 的绝对路径。
     const outputDir = scheduledOutput
-      ? path.join(config.wikiRoot, 'output', scheduledOutput.subpath)
+      ? path.join(config.wikiRoot, config.digestCollection, scheduledOutput.subpath)
       : path.join(config.wikiRoot, config.digestCollection);
     const outputPrompt = scheduledOutput
       ? `\n\n本会话属于定时任务「${scheduledOutput.subpath}」。所有产物必须写到 ${outputDir}/，` +
@@ -393,143 +305,29 @@ async function initServices(): Promise<Services> {
         `文件名可用日期；系统会自动归档并加入 Wiki 检索。`
       : '';
     const withOutput = (agent: AgentLike): AgentLike => scheduledOutput && !config.readOnly
-      ? new ScheduledOutputAgent(agent, library, scheduledOutput) : agent;
+      ? new ScheduledOutputAgent(agent, library, scheduledOutput, config.digestCollection, { sessionId,
+        publishOutput: (file, bytes, publish, stagingPath) => sessions.publishOutput(sessionId, config.workspaceRoot, file, bytes, publish, stagingPath),
+        assertHistoryAccess: history => library.assertReadableReferences(() => sessionSourceReferences(history(), config.workspaceRoot)) }) : agent;
 
-    // 每个分支产出 writer + 一个"按人设造同类 agent"的 makeReviewer；
-    // reviewMode 时把 writer/reviewer 包成 ReviewingAgent（对 SessionManager 透明）。
     let writer: AgentLike;
-    let makeReviewer: () => AgentLike;
     let model: string;
     let provider: string | undefined;
 
-    // 委托型 CLI（claude-code/codex/pi）共用的 writer 人设：检索人设 + 输出落点 + soul。
-    const soulSuffix = soul.content.trim()
-      ? `\n\n${SOUL_PROMPT_HEADER}\n\n${soul.content.trim()}`
-      : '';
-    const delegateWriterPrompt =
-      `${CLAUDE_CODE_SYSTEM_PROMPT}\n\n` +
-      `如需把结果写成文件（日报/报告等），文件路径必须是绝对路径且写入这个确切目录：` +
-      `${outputDir}/（pith 知识库的 output collection），文件名用「主题或日期.md」。` +
-      `这是唯一的输出落点，不要自己拼路径或省略其中任何一层目录。` +
-      soulSuffix + outputPrompt;
-
-    // 用一个委托型 provider entry 造 CLI agent（claude-code/codex/pi）。writer 与 CLI-reviewer 共用：
-    // 审稿模式下可把某个 CLI provider 选作 reviewer（每轮 spawn），复用同一套 env/mcp 装配逻辑。
-    const makeDelegatedAgent = (
-      kind: DelegateKind,
-      entry: ProviderConfig | undefined,
-      systemPrompt: string,
-    ): AgentLike => {
-      const mcpConfigPath = entry?.mcpConfigPath ?? path.join(home, 'pith-mcp.json');
-      const mdl = entry?.model ?? config.model;
-      if (kind === 'claude-code') {
-        // 复用订阅：注入 CLAUDE_CODE_OAUTH_TOKEN，剔除 ANTHROPIC_API_KEY。
-        const token =
-          entry?.oauthToken ??
-          (entry?.oauthTokenEnv ? process.env[entry.oauthTokenEnv] : undefined);
-        const env: NodeJS.ProcessEnv = { ...process.env };
-        delete env.ANTHROPIC_API_KEY;
-        delete env.ANTHROPIC_AUTH_TOKEN;
-        if (token) env.CLAUDE_CODE_OAUTH_TOKEN = token;
-        return new ClaudeCodeAgent({
-          binary: entry?.binary ?? 'claude',
-          model: mdl,
-          reasoningEffort: entry?.reasoningEffort,
-          systemPrompt,
-          mcpConfigPath,
-          env,
-          getEnv: () => withCurrentPath(env),
-          cwd: home,
-          // 默认与用户自己的 CC 环境隔离（skills/plugins/hooks/其它 MCP 不进 pith 会话）。
-          ...(entry?.isolation ? { isolation: entry.isolation } : {}),
-        });
-      }
-      const apiKey =
-        entry?.apiKey && entry.apiKey.length > 0
-          ? entry.apiKey
-          : entry?.apiKeyEnv
-            ? process.env[entry.apiKeyEnv]
-            : undefined;
-      if (kind === 'pi') {
-        // pi：订阅优先——不配 key 就让 pi 走 ~/.pi/agent/auth.json 的 OAuth（Claude Pro/Max、
-        // Copilot、xAI…）。剔掉继承来的 provider key，避免 pi 静默切到按量计费。
-        const env: NodeJS.ProcessEnv = { ...process.env };
-        if (!apiKey) {
-          delete env.ANTHROPIC_API_KEY;
-          delete env.OPENAI_API_KEY;
-          delete env.GEMINI_API_KEY;
-          delete env.GOOGLE_API_KEY;
-        }
-        // pi 没有 MCP：把 pith-mcp 桥接成 pi 原生工具的扩展写到 <home>/pi/ 下再 -e 加载。
-        // 写盘失败不该让整个会话起不来——降级成「能聊天但读不到知识库」并给提示。
-        let bridgePath: string | undefined;
-        try {
-          bridgePath = ensurePiBridge(home);
-        } catch (err) {
-          emitNotice('warning', `pi bridge 写入失败，本会话读不到知识库：${(err as Error).message}`);
-        }
-        return new PiAgent({
-          binary: entry?.binary ?? 'pi',
-          // ProviderSchema.model 不允许空串，所以「用 pi 自己的默认模型」用 'default' 表达；
-          // 见 DELEGATE_DEFAULT_MODELS。传空 → PiAgent 不带 --model。
-          model: mdl === 'default' ? '' : mdl,
-          reasoningEffort: entry?.reasoningEffort,
-          systemPrompt,
-          bridgePath,
-          mcp: readPithMcpSpec(mcpConfigPath),
-          env,
-          getEnv: () => withCurrentPath(env),
-          cwd: home,
-          sessionDir: path.join(home, 'pi-sessions'),
-          ...(apiKey ? { apiKey } : {}),
-        });
-      }
-      // codex：订阅优先——配了 API key 才注入 OPENAI_API_KEY，否则删 key 走 ~/.codex/auth.json。
-      const env: NodeJS.ProcessEnv = { ...process.env };
-      if (apiKey) env.OPENAI_API_KEY = apiKey;
-      else {
-        delete env.OPENAI_API_KEY;
-        delete env.CODEX_API_KEY;
-      }
-      return new CodexAgent({
-        binary: entry?.binary ?? 'codex',
-        model: mdl,
-        reasoningEffort: entry?.reasoningEffort,
-        verbosity: entry?.verbosity,
-        systemPrompt,
-        mcp: readPithMcpSpec(mcpConfigPath),
-        env,
-        getEnv: () => withCurrentPath(env),
-        cwd: home,
-      });
-    };
-
-    if (isDelegateKind(config.providerKind)) {
-      // 委托本机 CLI（headless + pith-mcp），复用订阅额度。
-      const kind = config.providerKind;
-      const entry = config.activeProvider ? config.providers[config.activeProvider] : undefined;
-      const mcpConfigPath = entry?.mcpConfigPath ?? path.join(home, 'pith-mcp.json');
-      console.log(
-        `[pith/route] chat → ${kind} CLI | provider=${config.activeProvider} model=${config.model} ` +
-          `binary=${entry?.binary ?? DELEGATE_BINARIES[kind]} mcp=${mcpConfigPath} review=${reviewMode}`,
-      );
-      writer = makeDelegatedAgent(kind, entry, delegateWriterPrompt);
-      makeReviewer = () => makeDelegatedAgent(kind, entry, REVIEWER_SYSTEM_PROMPT);
-      model = config.model;
-      provider = config.activeProvider || kind;
-    } else {
+    if (!piCoreRuntime || !chatRuntime) throw new Error(piCoreError);
+    {
       const ctx = buildContext(
         config,
-        client,
         library,
         {
+          hydrator,
           converterRegistry: converters.registry,
           converterCache: converters.cache,
           skillRegistry,
           scheduleService,
-          requestCommandApproval: (cmd, argv) => approvals.request('exec', cmd, argv),
+          requestCommandApproval: (cmd, argv, signal) => approvals.request('exec', cmd, argv, signal),
           origin,
           scheduledOutput,
+          publishOutput: (file, bytes, publish, stagingPath) => sessions.publishOutput(sessionId, config.workspaceRoot, file, bytes, publish, stagingPath),
         },
       );
       const extraTools = skillRegistry.list().length > 0 ? [makeSkillTool(skillRegistry)] : [];
@@ -537,145 +335,277 @@ async function initServices(): Promise<Services> {
       if (skillRegistry.allowedHosts().size > 0) extraTools.push(httpRequestTool);
       extraTools.push(...scheduleTools);
       console.log(
-        `[pith/route] chat → ${piCoreRuntime ? 'pi-agent-core' : 'pith'} loop | ` +
-          `transport=${config.transport} provider=${config.activeProvider || '(top-level)'} ` +
-          `model=${config.model} baseURL=${config.baseURL} review=${reviewMode}`,
+        `[pith/route] chat → pi-agent-core loop | ` +
+          `provider=${config.activeProvider || '(top-level)'} ` +
+          `model=${config.model} baseURL=${config.baseURL}`,
       );
-      const mkPith = (systemPrompt: string): AgentLike =>
-        piCoreRuntime
-          ? new PiCoreAgent({
-              models: piCoreRuntime.models,
-              model: piCoreRuntime.model,
-              systemPrompt,
-              // 同一批 pith 工具（含 skill / run_command / http_request / schedule），
-              // 同一个 ToolContext —— 沙箱、审批（run_command）、scope 全都跟着过来。
-              tools: toToolSpecs([...ALL_TOOLS, ...extraTools], ctx),
-              maxToolTurns: config.maxSteps,
-              ...(securityHooks ? { security: securityHooks } : {}),
-              buildScopePreamble: (question, scope) => buildScopePreamble(ctx, question, scope),
-            })
-          : new Agent(client, config.model, ctx, {
-              systemPrompt,
-              extraTools,
-              maxSteps: config.maxSteps,
-            });
-      writer = mkPith(composeSystemPrompt(defaultSystemPrompt, soul) + outputPrompt);
-      makeReviewer = () => mkPith(REVIEWER_SYSTEM_PROMPT);
+      const mkPi = (systemPrompt: string): AgentLike => {
+        if (!piCoreRuntime) throw new Error(piCoreError);
+        const loadMcp = async () => {
+          if (config.readOnly) return [];
+          const readingTools: Array<typeof wereadGatewayTool | typeof larkReadTool> = [];
+          try { if (wereadConnection.status().status === 'ready') readingTools.push(wereadGatewayTool); } catch { /* Invalid service config never blocks local chat. */ }
+          try { if (larkSetup.status().status === 'ready') readingTools.push(larkReadTool); } catch { /* Local chat remains available. */ }
+          if (origin !== 'interactive') return readingTools;
+          try {
+            return [...readingTools, ...await mcpConnections.agentTools(async (label, preview, signal) =>
+              await approvals.request('mcp', label, preview, signal) === 'yes')];
+          } catch {
+            emitNotice('warning', 'MCP 工具当前不可用，请在技能与接入中检查连接；本地对话仍可使用。');
+            return readingTools;
+          }
+        };
+        return new PiCoreAgent({
+          assertHistoryAccess: history => library.assertReadableReferences(() => [{ sessionId }, ...sessionSourceReferences(history(), config.workspaceRoot)]),
+          telemetry,
+          models: piCoreRuntime.models,
+          model: piCoreRuntime.model,
+          systemPrompt,
+          // 同一批 pith 工具（含 skill / run_command / http_request / schedule），
+          // 同一个 ToolContext —— 沙箱、审批（run_command）、scope 全都跟着过来。
+          tools: toToolSpecs([...ALL_TOOLS, ...extraTools], ctx),
+          getTools: async scope => toToolSpecs([...ALL_TOOLS, ...extraTools, ...await loadMcp()], { ...ctx, scope }),
+          maxToolTurns: config.maxSteps,
+          requestTimeoutMs: config.requestTimeoutMs,
+          maxContextTokens: config.maxContextTokens,
+          apiKey: config.apiKey || undefined,
+          customEndpoint: piCoreRuntime.custom,
+          ...(securityHooks ? { security: securityHooks } : {}),
+          buildScopePreamble: (question, scope) => buildScopePreamble(ctx, question, scope),
+        });
+      };
+      writer = mkPi(composeSystemPrompt(defaultSystemPrompt, soul) + outputPrompt);
       model = config.model;
       provider = config.activeProvider || undefined;
     }
 
-    if (!reviewMode) return { agent: withOutput(writer), model, provider };
-
-    // reviewer 三选一：
-    //   1. reviewProvider 指向委托型 CLI（claude-code/codex/pi）→ 用该 CLI 造 reviewer（每轮 spawn，慢+烧订阅额度，用户已知取舍）；
-    //   2. reviewProvider 指向 openai（reviewClient 已建）→ 独立 client 造只读 pith Agent（不给写/执行/skill 工具）；
-    //   3. 未配 reviewProvider → 与 writer 同 provider（makeReviewer）。
-    let reviewer: AgentLike;
-    const reviewEntry = config.reviewProvider ? config.providers[config.reviewProvider] : undefined;
-    const reviewKind = reviewEntry?.kind ?? 'openai';
-    if (reviewEntry && isDelegateKind(reviewKind)) {
-      console.log(`[pith/route] reviewer → ${reviewKind} CLI | provider=${config.reviewProvider}`);
-      reviewer = makeDelegatedAgent(reviewKind, reviewEntry, REVIEWER_SYSTEM_PROMPT);
-    } else if (reviewClient) {
-      const rctx = buildContext(
-        config,
-        reviewClient,
-        library,
-        {
-          converterRegistry: converters.registry,
-          converterCache: converters.cache,
-          skillRegistry,
-          scheduleService,
-          requestCommandApproval: () => Promise.resolve('no' as const), // reviewer 不执行命令
-          origin,
-        },
-      );
-      reviewer = new Agent(reviewClient, reviewModel, rctx, {
-        systemPrompt: REVIEWER_SYSTEM_PROMPT,
-        extraTools: [],
-        maxSteps: config.maxSteps,
-      });
-    } else {
-      reviewer = makeReviewer();
-    }
-
-    // 审稿模式：writer→reviewer→修订 闭环。
-    const agent = new ReviewingAgent({
-      writer,
-      reviewer,
-      maxRounds: config.reviewMaxRounds,
-      rubric: getReviewRubric(),
-      traceSink: (trace) => writeReviewTrace(config.outputDir, sessionId, trace),
-    });
-    return { agent: withOutput(agent), model, provider };
+    return { agent: withOutput(writer), model, provider, runtime: chatRuntime };
   };
   const sessions = new SessionManager(
     sessionStore,
     agentFactory,
-    (evt) => bridge.emit(evt),
-    path.join(config.wikiRoot, 'output'), // write_file 落点根：把相对路径还原成绝对路径
+    evt => {
+      if (runningControllers.size && (evt.kind === 'session.approvalRequest' || evt.kind === 'session.approvalSettled')) {
+        store.mutate(state => {
+          const job = Object.values(state.jobs).find(job => job.scheduled && job.status === 'running' && job.sessionId === evt.sessionId);
+          if (!job) return;
+          job.approvalPending = evt.kind === 'session.approvalRequest';
+          job.stage = job.approvalPending ? '等待工具操作确认，请打开运行会话' : '执行定时任务';
+        });
+      }
+      bridge.emit(evt);
+    },
+    path.join(config.wikiRoot, config.digestCollection), // write_file 落点根：把相对路径还原成绝对路径
+    () => chatRuntime,
+    telemetry,
+    (history, sessionId) => library.assertReadableReferences(() => [{ sessionId }, ...sessionSourceReferences(history(), config.workspaceRoot)]),
   );
 
   const scheduler = new Scheduler(
     scheduleService,
-    sessions,
+    store,
     (evt) => bridge.emit(evt),
     (msg) => emitNotice('warning', msg),
+    config.digestCollection,
   );
 
   let digestTimer: ReturnType<typeof setInterval> | null = null;
+  let stopPromise: Promise<void> | null = null;
 
   const services: Services = {
+    recovery,
+    mcpConnections,
+    wereadConnection,
+    larkSetup,
     config,
-    client,
-    hydrationClient,
-    hydrationModel,
-    hydrationSupportsJson,
+    hydrator,
     library,
     converters,
     skillRegistry,
     sessions,
+    sessionStore,
     scheduleService,
     scheduler,
     store,
+    runningControllers,
     workerMode,
     workerError,
-    stop: () => {
-      if (digestTimer) clearInterval(digestTimer);
-      scheduler.stop();
-      ac.abort();
-      try {
-        release?.();
-      } catch {
-        /* released by worker finally */
+    signal: ac.signal,
+    stop: (acceptedRequests) => {
+      if (stopPromise) return stopPromise;
+      services.workerMode = 'off';
+      for (const stop of [() => { if (digestTimer) clearInterval(digestTimer); }, () => scheduler.stop(), () => ac.abort()]) {
+        try { stop(); } catch (error) { backgroundErrors.push(error); }
       }
-      try {
-        library.flushIndex();
-      } catch {
-        /* best effort */
-      }
+      stopPromise = (async () => {
+        // Interactive turns also own tools and session writes, not just queue jobs.
+        try { await finishEngineShutdown({
+          pending: [mcpConnections.close(), wereadConnection.close(), larkSetup.close(), Promise.resolve().then(() => sessions.drain()), workerDone, watcherDone, acceptedRequests],
+          backgroundErrors,
+          flush: () => library.flushIndex(),
+          release: () => release?.(),
+        }); } finally { await telemetry.close(); }
+      })();
+      return stopPromise;
     },
   };
 
-  // 队列变化推送：2s 比对一次 digest，变了才广播。替代 renderer 侧的盲轮询，
-  // 也让侧边栏 Collections 能跟着后台水合实时长出来。
-  let lastDigestJson = '';
-  digestTimer = setInterval(() => {
-    try {
-      const digest = queueDigest(services);
-      const json = JSON.stringify(digest.counts) + digest.dead.length;
-      if (json !== lastDigestJson) {
-        lastDigestJson = json;
-        bridge.emit({ kind: 'queue.update', digest });
-      }
-    } catch {
-      /* state.json 短暂不可读时跳过本拍 */
-    }
-  }, 2000);
+  const cancelThisStartup = () => ac.abort();
+  const completedTasks = observeTaskCompletions(queueDigest(services));
+  cancelStartup = cancelThisStartup;
+  try {
+    await startEngineResources(async () => {
+      if (shuttingDown) throw new Error('Engine is stopping');
+      if (config.queueAutoStart && !config.readOnly) {
+        ensureQueueDirs(config);
+        if (config.watchAutoStart) {
+          for (const target of config.watchDirs.filter(w => w.enabled !== false)) resolveWatchTarget(target, {
+            workspaceRoot: config.workspaceRoot, wikiRoot: config.wikiRoot,
+            maxPayloadBytes: config.maxToolPayloadBytes, readOnly: config.readOnly,
+            additionalReadPaths: config.additionalReadPaths,
+          });
+        }
+        try { release = store.acquireLock(); }
+        catch (error) {
+          if (!(error instanceof QueueLockedError)) throw error;
+          workerMode = 'external';
+          emitNotice('info', `queue: an existing worker holds the lock (pid=${error.lockingPid})`);
+        }
+        if (release) {
+          try { observeSourceLocations(library, { ...config, maxPayloadBytes: config.maxToolPayloadBytes }); }
+          catch (error) {
+            // Unsafe/missing identity metadata stops automatic work, not local reading.
+            workerMode = 'error';
+            workerError = `来源位置记录无法核对，自动处理已暂停：${(error as Error).message}`;
+            release(); release = null;
+            emitNotice('error', workerError);
+          }
+        }
+        if (release) {
+          if (config.watchAutoStart && config.watchDirs.length > 0) {
+            let ready!: () => void;
+            let failed!: (error: unknown) => void;
+            const watcherReady = new Promise<void>((resolve, reject) => { ready = resolve; failed = reject; });
+            watcherDone = runWatcher({
+              resolvePlaceholder: process.platform === 'darwin' && process.env.PITH_IMAGE_TEXT_HELPER
+                ? watchPlaceholderResolver(process.env.PITH_IMAGE_TEXT_HELPER) : undefined,
+              onReady: ready,
+              store,
+              targets: config.watchDirs,
+              safety: {
+                workspaceRoot: config.workspaceRoot,
+                wikiRoot: config.wikiRoot,
+                maxPayloadBytes: config.maxToolPayloadBytes,
+                readOnly: config.readOnly,
+                additionalReadPaths: config.additionalReadPaths,
+              },
+              signal: ac.signal,
+              extensions: converters.registry.extensions(),
+              log: () => {},
+            }).catch((err: Error) => {
+              backgroundErrors.push(err);
+              failed(err);
+              workerMode = 'error';
+              workerError = `文件监听已停止，请重启应用：${err.message}`;
+              services.workerMode = workerMode; services.workerError = workerError;
+              scheduler.stop();
+              ac.abort();
+              emitNotice('error', `watcher failed: ${err.message}`);
+            }).then(() => { failed(new Error('File watching stopped before startup completed')); });
+            await watcherReady;
+          }
+          if (ac.signal.aborted) throw new Error('Engine startup was cancelled');
+          workerDone = runQueue({
+            telemetry,
+            readSourceBytes: process.platform === 'darwin' && process.env.PITH_IMAGE_TEXT_HELPER
+              ? sourceBytesReader(process.env.PITH_IMAGE_TEXT_HELPER) : undefined,
+            checkSourceAvailability: process.platform === 'darwin' && process.env.PITH_IMAGE_TEXT_HELPER
+              ? sourceAvailabilityChecker(process.env.PITH_IMAGE_TEXT_HELPER) : undefined,
+            store,
+            runningControllers,
+            executeScheduled: async (job, signal, waitForApproval) => {
+              const task = job.scheduled!;
+              return sessions.runScheduled(task.input, task.title, {
+                requireApproval: task.requireApproval, signal, waitForApproval,
+                scheduledOutput: { taskId: task.taskId, subpath: task.outputSubpath, firedAt: task.fireTime },
+                onSession: sessionId => store.mutate(state => {
+                  state.jobs[job.id].sessionId = sessionId;
+                  state.jobs[job.id].stage = task.requireApproval ? '执行中，工具操作可能需要确认' : '执行定时任务';
+                }),
+              });
+            },
+            onJobSettled: job => {
+              scheduler.reconcile(job);
+              if (job.status === 'completed' && job.finalEntryId && job.file)
+                observeSourceLocations(library, { ...config, maxPayloadBytes: config.maxToolPayloadBytes }, job.file);
+            },
+            hydrator,
+            library,
+            converterRegistry: converters.registry,
+            cache: converters.cache,
+            concurrency: config.queueConcurrency,
+            maxAttempts: config.queueMaxAttempts,
+            backoffMs: [5_000, 30_000, 120_000],
+            logDir: config.queueLogDir,
+            signal: ac.signal,
+            log: () => {},
+            idleBehavior: 'wait',
+          }).catch((err: Error) => {
+            backgroundErrors.push(err);
+            workerMode = 'error';
+            workerError = err.message;
+            services.workerMode = 'error'; services.workerError = err.message;
+            scheduler.stop();
+            ac.abort();
+            emitNotice('error', `queue worker crashed: ${err.message}`);
+          });
 
-  // 定时任务触发循环：启动即补跑一拍关机期间错过的触发，再进入 30s 周期。
-  scheduler.start();
+          // Surface immediate queue recovery/startup failures before publishing ready.
+          await Promise.resolve();
+          if (backgroundErrors.length) throw backgroundErrors[0];
+        }
+      }
+      if (shuttingDown || ac.signal.aborted) throw new Error('Engine startup was cancelled');
+      services.workerMode = workerMode;
+      services.workerError = workerError;
+      // 队列变化推送：2s 比对一次 digest，变了才广播。替代 renderer 侧的盲轮询，
+      // 也让侧边栏 Collections 能跟着后台水合实时长出来。
+      let lastDigestJson = '';
+      digestTimer = setInterval(() => {
+        try {
+          const digest = queueDigest(services);
+          const count = completedTasks(digest);
+          if (count && config.notifications.enabled && !recovery && !ac.signal.aborted)
+            bridge.emit({ kind: 'tasks.completed', count, sound: config.notifications.sound });
+          const json = JSON.stringify(digest);
+          if (json !== lastDigestJson) {
+            lastDigestJson = json;
+            bridge.emit({ kind: 'queue.update', digest });
+          }
+        } catch {
+          /* state.json 短暂不可读时跳过本拍 */
+        }
+      }, 2000);
+
+      // 定时任务触发循环：启动即补跑一拍关机期间错过的触发，再进入 30s 周期。
+      if (workerMode === 'self') scheduler.start();
+
+    }, async startupError => {
+      try { await services.stop(); }
+      catch (cleanupError) {
+        // Shutdown reports operational failures too. If its only failure is the
+        // very startup error already reported, every close/flush/release succeeded.
+        if (!(startupError instanceof WatcherCloseError) && cleanupError instanceof AggregateError &&
+            cleanupError.errors.every(error => error === startupError)) return;
+        throw cleanupError;
+      }
+    });
+  } catch (error) {
+    if (error instanceof EngineCleanupError) startupCleanupFailure = error;
+    throw error;
+  } finally {
+    if (cancelStartup === cancelThisStartup) cancelStartup = null;
+  }
 
   return services;
 }
@@ -685,6 +615,12 @@ async function initServices(): Promise<Services> {
 function requireSvc(): Services {
   if (!svc) throw new Error('engine not initialized');
   return svc;
+}
+
+function readSafety(s: Services) {
+  return { ...s.config, maxPayloadBytes: s.config.maxToolPayloadBytes,
+    assertReadPath: (file: string) => s.library.assertReadablePath(file),
+    ...(s.recovery ? { mapReadPath: s.recovery.mapReadPath, sourceIdentity: s.recovery.identity } : {}) };
 }
 
 function relTime(iso: string): string {
@@ -698,18 +634,61 @@ function relTime(iso: string): string {
   return `${Math.floor(h / 24)}d`;
 }
 
+const sourceWarnings = new WeakSet<Services>();
+function pendingSources(s: Services, collection?: string): { documents: SourceDocument[]; warning?: string } {
+  try {
+    const documents = listSourceDocuments(s.library, s.store, readSafety(s), {
+      collection, outputCollection: s.config.digestCollection, excludedPaths: [s.config.outputDir],
+    });
+    sourceWarnings.delete(s);
+    return { documents };
+  } catch {
+    const warning = '原文任务记录暂不可读，部分原文未参与列表和搜索。已有 Wiki 仍可查看，请在仪表盘核对任务状态。';
+    if (!sourceWarnings.has(s)) { sourceWarnings.add(s); emitNotice('warning', warning); }
+    return { documents: [], warning };
+  }
+}
+function sourceSummary(document: SourceDocument): EntrySummary {
+  return { id: document.jobId, sourceJobId: document.jobId, sourceStatus: document.status, sourceProcessing: document.processing,
+    ...sourceDirectory(document, directoryConfig()),
+    collection: document.collection, subpath: document.subpath, title: document.title, summary: '', tags: [], sourceType: 'file', updated: document.updated };
+}
+
+function outputSummary(file: OutputFile, collection: string): EntrySummary {
+  return { id: `file:${file.path}`, wikiPath: file.path, outputFile: { bytes: file.bytes, extension: file.extension },
+    collection, subpath: file.subpath, title: file.name, summary: '', tags: [], sourceType: 'output', updated: file.updated };
+}
+
+function extraOutputFiles(s: Services): OutputFile[] {
+  const known = new Set(s.library.list(s.config.digestCollection).map(entry => entry.wikiPath));
+  const result = listOutputFiles(s.library, s.config.digestCollection);
+  if (result.warnings.length) emitNotice('warning', `部分输出未能列出：${result.warnings.slice(0, 3).join('；')}`);
+  return result.files.filter(file => !known.has(file.path));
+}
+
+function directoryConfig() {
+  const s = requireSvc();
+  if (!s.recovery) return s.config;
+  const layout = s.recovery.manifest.layout;
+  return { ...s.config, workspaceRoot: layout.workspaceRoot, wikiRoot: layout.wikiRoot, additionalReadPaths: layout.additionalReadPaths };
+}
+
 function entrySummary(e: {
   id: string;
+  wikiPath?: string;
   collection: string;
   subpath?: string;
   title: string;
   summary: string;
   tags: string[];
-  source: { type: string };
+  source: { type: string; value?: string };
   updated: string;
+  date?: string;
 }): EntrySummary {
   return {
+    ...sourceDirectory(e, directoryConfig()),
     id: e.id,
+    wikiPath: e.wikiPath,
     collection: e.collection,
     subpath: e.subpath,
     title: e.title,
@@ -717,12 +696,19 @@ function entrySummary(e: {
     tags: e.tags,
     sourceType: e.source.type,
     updated: relTime(e.updated),
+    date: e.date,
   };
+}
+
+function originalImagePath(library: LibraryService, source: import('@core/wiki/types.js').Source): string | undefined {
+  if (!source.original) return undefined;
+  try { return retainedImagePath(library.getWikiRoot(), source.original); } catch { return undefined; }
 }
 
 function watchSet(config: Config): Set<string> {
   const out = new Set<string>();
   for (const wd of config.watchDirs) {
+    if (wd.enabled === false) continue;
     if (wd.collection) out.add(wd.collection);
     if (wd.fallbackCollection) out.add(wd.fallbackCollection);
     if (wd.collectionFromSubdir) {
@@ -742,18 +728,12 @@ function watchSet(config: Config): Set<string> {
 function scheduleTaskToDTO(
   svc: ScheduleService,
   task: ReturnType<ScheduleService['list']>[number],
+  calendarMonth?: string,
 ): ScheduledTaskDTO {
   const now = new Date();
   const next = svc.nextFire(task, now);
-  let upcoming: string[] = [];
-  if (task.enabled) {
-    if (task.schedule.kind === 'once') {
-      upcoming = next ? [next.toISOString()] : [];
-    } else {
-      const until = new Date(now.getTime() + 90 * 24 * 60 * 60 * 1000);
-      upcoming = fireTimesBetween(task.schedule.expr, now, until, 60).map((d) => d.toISOString());
-    }
-  }
+  const month = calendarMonth ?? `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  const upcoming = svc.calendarFires(task, month, now);
   return {
     id: task.id,
     title: task.title ?? task.input.split('\n')[0].slice(0, 48),
@@ -765,40 +745,57 @@ function scheduleTaskToDTO(
     review: task.review,
     nextFire: next ? next.toISOString() : null,
     upcomingFires: upcoming,
+    timeZonePreview: svc.timeZonePreview(task, now),
     runCount: task.runs.length,
     runs: task.runs.slice().reverse(),
   };
 }
 
 function queueDigest(s: Services): QueueDigestDTO {
-  const counts = { pending: 0, running: 0, completed: 0, dead: 0 };
-  const dead: QueueDigestDTO['dead'] = [];
-  try {
-    const state = s.store.load();
-    for (const job of Object.values(state.jobs)) {
-      counts[job.status] += 1;
-      if (job.status === 'dead') {
-        dead.push({
-          id: job.id,
-          collection: job.collection,
-          file: job.file,
-          status: 'dead',
-          error: job.lastError,
-          attempts: job.attempts,
-        });
-      }
-    }
-  } catch {
-    /* state.json 缺失/损坏 → 全零 */
-  }
-  return { counts, dead, workerMode: s.workerMode, workerError: s.workerError };
+  return readTaskDigest(s.store, s.library, s.workerMode, s.workerError, !s.config.readOnly, s.recovery?.identity,
+    id => s.sessions.assertReadable(id));
 }
 
 async function handle(req: EngineRequest): Promise<unknown> {
+  if (recoveryDirectory && !isRecoveryReadRequest(req.kind)) throw new Error('副本演练仅允许本地阅读；不会修改资料、运行任务或访问外部服务。');
+  if (req.kind === 'app.updateStatus' || req.kind === 'app.prepareUpdate' || req.kind === 'app.resumeUpdate') {
+    if (typeof req.operationId !== 'string' || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(req.operationId)) throw new Error('Invalid update operation');
+    const prepared = preparedUpdate;
+    if (req.kind === 'app.updateStatus') return prepared?.operationId === req.operationId
+      ? { status: 'prepared', targetVersion: prepared.targetVersion, backup: prepared.lease.result }
+      : { status: maintenanceActive(req.operationId) ? 'preparing' : 'none' };
+    if (req.kind === 'app.resumeUpdate') {
+      if (!prepared || prepared.operationId !== req.operationId) throw new Error('Update preparation does not match');
+      try { await prepared.lease.resume(); preparedUpdate = null; return { ok: true }; }
+      catch (error) { if (error instanceof EngineCleanupError) startupCleanupFailure = error; throw error; }
+    }
+    if (typeof req.destination !== 'string' || !path.isAbsolute(req.destination) || req.destination.includes('\0') ||
+        !/^\d+\.\d+\.\d+(?:-[\w.-]+)?(?:\+[\w.-]+)?$/.test(req.targetVersion)) throw new Error('Invalid update preparation');
+    if (prepared) {
+      if (prepared.operationId !== req.operationId || prepared.destination !== req.destination || prepared.targetVersion !== req.targetVersion)
+        throw new Error('Another update preparation is already held');
+      return { status: 'prepared', targetVersion: prepared.targetVersion, backup: prepared.lease.result };
+    }
+    const s = requireSvc();
+    if (s.sessions.hasActiveTurns() || s.runningControllers.size || Object.values(s.store.load().jobs).some(job => job.status === 'running'))
+      return { status: 'busy', reason: 'tasks' };
+    if (s.workerMode === 'external' || s.workerMode === 'error') return { status: 'busy', reason: 'executor' };
+    try {
+      return await runMaintenance(req.operationId, async signal => {
+        const lease = await prepareUpdateBackup(s.config, req.destination, settingsHost(), { signal,
+          onPhase: phase => bridge.emit({ kind: 'maintenance.progress', operationId: req.operationId, phase }) });
+        // Cancellation may race the final verified-copy receipt. Resume before
+        // returning it as cancelled; never leave an unowned frozen writer gate.
+        if (signal.aborted) { await lease.resume(); signal.throwIfAborted(); }
+        preparedUpdate = { operationId: req.operationId, destination: req.destination, targetVersion: req.targetVersion, lease };
+        return { status: 'prepared', targetVersion: req.targetVersion, backup: lease.result };
+      });
+    } catch (error) { if (error instanceof EngineCleanupError) startupCleanupFailure = error; throw error; }
+  }
   switch (req.kind) {
     case 'app.bootstrap': {
       const s = requireSvc();
-      const providers = Object.entries(s.config.providers ?? {}).map(([name, p]) => ({
+      const providers = Object.entries(s.config.providers ?? {}).filter(([, p]) => (p.kind ?? 'openai') === 'openai').map(([name, p]) => ({
         name,
         model: (p as { model?: string }).model ?? s.config.model,
         hasKey: Boolean(
@@ -809,7 +806,8 @@ async function handle(req: EngineRequest): Promise<unknown> {
       return {
         ready: s.config.apiKey.length > 0,
         // 委托型 CLI（claude-code/codex）没有 apiKey（走订阅），不该被当成"未配置"而弹引导页
-        needsOnboarding: s.config.apiKey.length === 0 && s.config.providerKind === 'openai',
+        needsOnboarding: !s.recovery && s.config.apiKey.length === 0 && s.config.providerKind === 'openai',
+        recoveryCopy: s.recovery?.directory,
         provider: s.config.activeProvider || 'deepseek',
         model: s.config.model,
         wikiRoot: s.config.wikiRoot,
@@ -818,30 +816,26 @@ async function handle(req: EngineRequest): Promise<unknown> {
       };
     }
     case 'app.saveOnboarding': {
-      saveOnboarding(req.provider, req.baseURL, req.model, req.apiKey);
-      // 全量重建（onboarding 发生在会话开始前，丢弃 live 状态无代价）
-      svc?.stop();
-      svc = await initServices();
+      await saveOnboarding(req.provider, req.baseURL, req.model, req.apiKey);
       return { ok: true };
     }
     case 'session.create':
       return requireSvc().sessions.create(req.provider, { reviewMode: req.reviewMode });
+    case 'session.selectRuntime':
+      return requireSvc().sessions.selectRuntime(req.sessionId, req.runtimeId, req.expectedRevision);
     case 'session.setReviewMode':
-      return requireSvc().sessions.setReviewMode(req.sessionId, req.reviewMode);
+      throw new Error('自动审稿已移除；历史会话和审稿记录仍保留。');
     case 'session.list':
       return requireSvc().sessions.list();
     case 'session.resume':
       return requireSvc().sessions.resume(req.sessionId);
     case 'session.rename':
-      requireSvc().sessions.rename(req.sessionId, req.title);
-      return { ok: true };
+      return { ok: true, title: requireSvc().sessions.rename(req.sessionId, req.title) };
     case 'session.delete':
       return requireSvc().sessions.delete(req.sessionId);
     case 'session.send': {
       const s = requireSvc();
-      s.sessions.send(req.sessionId, req.text, req.scope).catch((err: Error) => {
-        emitNotice('warning', err.message);
-      });
+      s.sessions.startTurn(req.sessionId, req.text, req.scope);
       return { accepted: true };
     }
     case 'session.abort':
@@ -852,22 +846,21 @@ async function handle(req: EngineRequest): Promise<unknown> {
       return { ok: true };
     case 'session.digest': {
       const s = requireSvc();
+      if (s.config.readOnly) throw new Error('Wiki digest read_only');
       const snap = s.sessions.snapshot(req.sessionId);
       if (!snap) throw new Error('nothing to digest — the conversation is empty');
-      const hydrator = new HydrationService(
-        s.hydrationClient,
-        s.hydrationModel,
-        s.library,
-        s.hydrationSupportsJson,
-      );
-      const entry = await hydrator.hydrate({
+      const entry = await s.hydrator.hydrate({
         rawContent: snap,
         collectionId: req.collection ?? s.config.digestCollection ?? 'output',
         autoLink: true,
         source: { type: 'inline' },
         mode: 'conversation',
+        signal: s.signal,
+        assertCurrent: () => s.sessions.assertReadable(req.sessionId),
       });
-      const saved = s.library.put(entry);
+      s.signal.throwIfAborted();
+      s.sessions.assertReadable(req.sessionId);
+      const saved = s.library.putNew({ ...entry, sourceSessionId: req.sessionId });
       return { id: saved.id, collection: saved.collection, title: saved.title };
     }
     case 'approval.answer':
@@ -880,6 +873,8 @@ async function handle(req: EngineRequest): Promise<unknown> {
       const output = s.config.digestCollection;
       const byCol = new Map<string, number>();
       for (const e of s.library.list()) byCol.set(e.collection, (byCol.get(e.collection) ?? 0) + 1);
+      for (const source of pendingSources(s).documents) byCol.set(source.collection, (byCol.get(source.collection) ?? 0) + 1);
+      byCol.set(output, (byCol.get(output) ?? 0) + extraOutputFiles(s).length);
       return [...byCol.entries()]
         .map(([id, count]) => ({ id, count, watch: watch.has(id), output: id === output,
           folderPaths: collectionFolders(s.config, id) }))
@@ -888,10 +883,9 @@ async function handle(req: EngineRequest): Promise<unknown> {
     case 'library.entries': {
       const s = requireSvc();
       s.library.refreshIfStale(); // 同上：点开 collection 时确保看到刚写入的新文件
-      return s.library
-        .list(req.collection)
-        .sort((a, b) => (a.updated < b.updated ? 1 : -1))
-        .map(entrySummary);
+      return [...s.library.list(req.collection).map(entrySummary), ...pendingSources(s, req.collection).documents.map(sourceSummary),
+        ...(!req.collection || req.collection === s.config.digestCollection ? extraOutputFiles(s).map(file => outputSummary(file, s.config.digestCollection)) : [])]
+        .sort((a, b) => b.updated.localeCompare(a.updated));
     }
     case 'library.mentionTree': {
       const s = requireSvc();
@@ -899,7 +893,7 @@ async function handle(req: EngineRequest): Promise<unknown> {
       // CLI buildMentionTree 的可序列化翻版：Map → Record。按 [collection, ...subpath]
       // 把条目铺进目录树，每层记 count（含子树），叶子挂条目。renderer 用来渲染引用选择器。
       const root: MentionNodeDTO = { dirs: {}, entries: [], count: 0 };
-      for (const e of s.library.list()) {
+      for (const e of [...s.library.list(), ...pendingSources(s).documents.map(document => ({ ...sourceSummary(document), subpath: document.subpath }))]) {
         const segs = [e.collection, ...(e.subpath ? e.subpath.split('/') : [])];
         let node = root;
         node.count += 1;
@@ -912,15 +906,33 @@ async function handle(req: EngineRequest): Promise<unknown> {
           child.count += 1;
           node = child;
         }
-        node.entries.push({ id: e.id, title: e.title, collection: e.collection });
+        node.entries.push({ id: e.id, title: e.title, collection: e.collection, wikiPath: e.wikiPath, ...('sourceJobId' in e ? { sourceJobId: e.sourceJobId } : {}) });
       }
       const tree: MentionTreeDTO = { root };
       return tree;
     }
     case 'library.entry': {
       const s = requireSvc();
-      const e = s.library.get(req.id, req.collection);
-      if (!e) throw new Error(`entry not found: ${req.id}`);
+      s.library.refreshIfStale();
+      const e = s.library.get(req.id, req.collection, req.wikiPath);
+      if (!e && req.wikiPath && req.wikiPath.split('/')[0] === s.config.digestCollection) {
+        const file = statOutputFile(s.library, s.config.digestCollection, req.wikiPath);
+        let content = '', reason: string | undefined, imageDataUrl: string | undefined, pdfBase64: string | undefined, truncated = false;
+        try {
+          const snapshot = readOutputFile(s.library, s.config.digestCollection, req.wikiPath);
+          file.bytes = snapshot.raw.length; file.updated = snapshot.updated;
+          imageDataUrl = outputImageDataUrl(snapshot.raw);
+          if (snapshot.raw.subarray(0, 5).equals(Buffer.from('%PDF-'))) pdfBase64 = snapshot.raw.toString('base64');
+          if (!imageDataUrl && !pdfBase64) {
+            const text = outputText(snapshot.raw);
+            if (text === undefined) reason = '此文件不支持文本预览，可以导出副本或在文件管理器中查看。';
+            else { content = text.slice(0, 64000); truncated = content.length < text.length; }
+          }
+        } catch (error) { reason = (error as Error).message; }
+        return { ...outputSummary(file, s.config.digestCollection), content, raw: '', links: [], backlinks: [],
+          outputPreview: { truncated, reason, imageDataUrl, pdfBase64 }, sourceValue: path.join(s.config.wikiRoot, req.wikiPath) } satisfies EntryDetail;
+      }
+      if (!e) throw new Error(`资料不存在或 ID 有歧义，请从资料列表选择具体文件：${req.id}`);
       const idx = s.library.linkIndex().get(e.id);
       const raw = [
         '---',
@@ -937,43 +949,189 @@ async function handle(req: EngineRequest): Promise<unknown> {
       ].join('\n');
       const detail: EntryDetail = {
         ...entrySummary(e),
+        canRelocateSource: !s.config.readOnly && canConfirmSourceLocation(s.config.wikiRoot, e),
+        ingestedAt: e.ingestedAt,
+        date: e.date,
+        related: [...new Set([...e.links, ...(idx?.backward ?? [])])]
+          .map(id => s.library.get(id)).filter((item): item is NonNullable<typeof item> => item !== null).map(entrySummary),
         updated: e.updated,
         content: e.content,
         links: e.links,
         backlinks: idx?.backward ?? [],
         sourceValue: 'value' in e.source ? (e.source.value as string | undefined) : undefined,
+        sourceOpenPath: s.recovery ? undefined : originalImagePath(s.library, e.source),
         compressionRatio: e.compressionRatio,
         raw,
+        versionOf: e.versionOf,
       };
       return detail;
     }
-    case 'library.graph': {
-      // 全量链接图：linkIndex 已在内存（懒计算 + put/delete 失效），这里只做投影。
-      // 悬空 forward link（指向不存在的条目）v1 丢弃——幽灵节点留 v2。
+    case 'library.search': {
       const s = requireSvc();
-      const entries = s.library.list();
-      const idx = s.library.linkIndex();
-      const known = new Set(entries.map((e) => e.id));
-      const edges: GraphDTO['edges'] = [];
-      for (const e of entries) {
-        for (const target of e.links) {
-          if (known.has(target)) edges.push({ source: e.id, target });
-        }
+      const options = normalizeLibrarySearch(req);
+      const recent = isRecentLibrarySearch(options);
+      const result = searchLibraryCandidates(s.library, options, readSafety(s));
+      const sources = pendingSources(s, options.collection);
+      const raw = searchSourceDocuments(options.sourceType && options.sourceType !== 'file' ? [] : sources.documents, options.query,
+        readSafety(s), options.includeOriginals !== false, Infinity);
+      const outputs = (!options.collection || options.collection === s.config.digestCollection) && (!options.sourceType || options.sourceType === 'file')
+        ? searchOutputFiles(s.library, s.config.digestCollection, extraOutputFiles(s), options.query, undefined, options.includeOriginals !== false)
+        : { hits: [], unsearched: 0 };
+      // Sort real timestamps before turning them into relative display labels.
+      const candidates = [...result.hits.map(hit => ({ ...hit, timestamp: hit.entry.ingestedAt ?? hit.entry.updated, entry: entrySummary(hit.entry) })),
+        ...outputs.hits.map(hit => ({ entry: outputSummary(hit.file, s.config.digestCollection), timestamp: hit.file.updated, snippet: !options.query.trim() ? '' : hit.snippet, score: !options.query.trim() ? 0 : hit.score, matchedIn: 'output' as const })),
+        ...raw.hits.map(hit => ({ entry: sourceSummary(hit.document), timestamp: hit.document.enqueuedAt, snippet: hit.snippet, score: hit.score, matchedIn: 'source' as const }))]
+        .sort((a, b) => b.score - a.score || b.timestamp.localeCompare(a.timestamp) || (a.entry.wikiPath ?? a.entry.id).localeCompare(b.entry.wikiPath ?? b.entry.id));
+      const hits = candidates.filter(hit => matchesTagFilter(hit.entry.tags, options.tags, options.untagged));
+      return { hits: hits.slice(options.offset, options.offset + (recent ? 10 : 100)).map(({ timestamp: _timestamp, ...hit }) => hit), total: hits.length,
+        ...collectTagFacets(candidates.map(hit => hit.entry), options.tags, options.untagged),
+        sourceWarning: [sources.warning, outputs.unsearched ? `${outputs.unsearched} 个输出文件未完成全文搜索，仍可按文件名查找。` : undefined].filter(Boolean).join(' ') || undefined,
+        sourceUnavailable: result.sourceUnavailable + raw.sourceUnavailable, sourceTruncated: result.sourceTruncated + raw.sourceTruncated };
+    }
+    case 'library.sourceDocument': {
+      const s = requireSvc();
+      const document = pendingSources(s).documents.find(source => source.jobId === req.jobId);
+      if (!document) {
+        const job = s.store.load().jobs[req.jobId];
+        const entry = resolveSourceWiki(s.library, job, s.config.digestCollection);
+        if (entry) return handle({ kind: 'library.entry', id: entry.id, wikiPath: entry.wikiPath, collection: entry.collection });
+        throw new Error('资料已变化或暂不可访问，请刷新列表后重新选择。');
       }
-      const nodes: GraphDTO['nodes'] = entries.map((e) => {
-        const li = idx.get(e.id);
-        const degree =
-          (li?.forward.filter((x) => known.has(x)).length ?? 0) + (li?.backward.length ?? 0);
-        return { id: e.id, collection: e.collection, title: e.title, degree };
-      });
-      const dto: GraphDTO = { nodes, edges };
-      return dto;
+      const preview = readSourceDocument(document, readSafety(s));
+      return { ...sourceSummary(document), ingestedAt: document.enqueuedAt, content: preview.text, sourcePreview: preview,
+        links: [], backlinks: [], sourceValue: document.source.value, sourceOpenPath: s.recovery ? undefined : originalImagePath(s.library, document.source), raw: preview.text } satisfies EntryDetail;
+    }
+    case 'library.source': {
+      const s = requireSvc();
+      s.library.refreshIfStale();
+      const entry = s.library.get(req.id, req.collection, req.wikiPath);
+      if (!entry) throw new Error('资料不存在或引用有歧义，请重新选择文件。');
+      return readEntrySource(entry, readSafety(s));
+    }
+    case 'library.exportPreview': return readWikiExport(requireSvc().library, req.wikiPath);
+    case 'library.resolveOutput': {
+      const s = requireSvc(), file = outputPathFromAbsolute(s.library, s.config.digestCollection, req.path);
+      s.library.refreshIfStale();
+      const entry = s.library.list(s.config.digestCollection).find(item => item.wikiPath === file);
+      return entry ? entrySummary(entry) : outputSummary(statOutputFile(s.library, s.config.digestCollection, file), s.config.digestCollection);
+    }
+    case 'library.outputExport': {
+      const s = requireSvc(); const source = outputExportSource(s.library, s.config.digestCollection, req.wikiPath);
+      if (source.bytes > 8 * 1024 * 1024) return { fileName: source.fileName, bytes: source.bytes,
+        wikiPath: req.wikiPath, revision: source.revision, truncated: false };
+      const snapshot = readOutputFile(s.library, s.config.digestCollection, req.wikiPath);
+      const text = outputText(snapshot.raw);
+      return { fileName: snapshot.fileName, base64: snapshot.raw.toString('base64'), bytes: snapshot.raw.length,
+        preview: text?.slice(0, 64000), truncated: (text?.length ?? 0) > 64000 };
+    }
+    case 'library.outputExportSource': {
+      const s = requireSvc();
+      if (typeof req.revision !== 'string' || !req.revision) throw new Error('请重新打开导出。');
+      return outputExportSource(s.library, s.config.digestCollection, req.wikiPath, req.revision);
+    }
+    case 'library.outputOrigins': {
+      const s = requireSvc();
+      s.library.refreshIfStale();
+      const entry = s.library.list(s.config.digestCollection).find(item => item.wikiPath === req.wikiPath);
+      statOutputFile(s.library, s.config.digestCollection, req.wikiPath);
+      const file = path.join(s.config.wikiRoot, req.wikiPath);
+      const candidates: OutputReferenceCandidate[] = [];
+      const external = new Map<string, NonNullable<import('../shared/protocol.js').OutputOriginsDTO['externalReferences']>[number]>();
+      let referencesScope: 'output' | 'session' = 'output';
+      const origins = s.sessionStore.findOutputSessions(file, entry?.sourceSessionId, { onMatch: (stored, relation) => {
+        s.library.assertReadableReferences(() => [{ sessionId: stored.meta.id }]);
+        const evidence = outputReferenceReads(stored.messages, file, relation, s.config.workspaceRoot);
+        if (evidence.scope === 'session') referencesScope = 'session';
+        candidates.push(...outputReferenceCandidates(evidence.reads));
+        for (const read of evidence.reads) {
+          const ref = externalReferenceFromRead(read.name, read.args, read.result);
+          if (ref) external.set(JSON.stringify([ref.provider, ref.url, ref.title]), { ...ref, sessionId: stored.meta.id });
+        }
+      } });
+      const sources = candidates.length ? pendingSources(s) : { documents: [] };
+      const resolved = resolveOutputReferences(candidates, s.library, sources.documents, s.config.workspaceRoot, file,
+        jobId => resolveSourceWiki(s.library, s.store.load().jobs[jobId], s.config.digestCollection));
+      return { ...origins, ...resolved, referencesScope,
+        externalReferences: [...external.values()].slice(0, 100 - resolved.references.length),
+        incomplete: origins.incomplete || resolved.incomplete || !!sources.warning || resolved.references.length + external.size > 100 };
+    }
+    case 'library.locationPreview': {
+      const s = requireSvc();
+      return previewSourceLocation(s.library, req.wikiPath, req.target, readSafety(s));
+    }
+    case 'library.confirmLocation': {
+      const s = requireSvc();
+      s.signal.throwIfAborted();
+      const result = confirmSourceLocation(s.library, req, readSafety(s));
+      if (s.workerMode === 'self') reuseConfirmedSourceJobs(s.store, s.library);
+      bridge.emit({ kind: 'library.changed', wikiPath: req.wikiPath });
+      bridge.emit({ kind: 'queue.update', digest: queueDigest(s) });
+      return result;
+    }
+    case 'library.editDraft': return readWikiDraft(requireSvc().library, req.wikiPath);
+    case 'library.versionPreview': {
+      const s = requireSvc();
+      return previewWikiVersion({ library: s.library, converters: s.converters.registry,
+        safety: readSafety(s),
+        signal: AbortSignal.any([s.signal, AbortSignal.timeout(45_000)]) }, req.wikiPath, req.sourceMode);
+    }
+    case 'library.generateVersion': {
+      const s = requireSvc();
+      const assertCurrent = () => {
+        s.signal.throwIfAborted();
+        if (s.config.readOnly || s.workerMode !== 'self') throw new Error('Wiki version read_only');
+      };
+      assertCurrent();
+      if (req.input.wikiPath.split('/')[0] === s.config.digestCollection) throw new Error('Wiki version output_collection');
+      const result = await enqueueWikiVersion({ library: s.library, queue: s.store, converters: s.converters.registry,
+        safety: readSafety(s),
+        signal: AbortSignal.any([s.signal, AbortSignal.timeout(45_000)]), assertCurrent }, req.input);
+      if (!result.jobId || !['queued', 'reused'].includes(result.status)) throw new Error('Wiki version request_conflict');
+      bridge.emit({ kind: 'queue.update', digest: queueDigest(s) });
+      return result;
+    }
+    case 'library.createDraft': {
+      const s = requireSvc();
+      if (s.config.readOnly) throw new Error('Wiki edit read_only');
+      if (req.draft.collection === s.config.digestCollection) throw new Error('Wiki edit output_collection');
+      s.signal.throwIfAborted();
+      const created = createWikiDraft(s.library, req.draft);
+      bridge.emit({ kind: 'library.changed', wikiPath: created.draft.wikiPath });
+      return created;
+    }
+    case 'library.saveDraft': {
+      const s = requireSvc();
+      if (s.config.readOnly) throw new Error('Wiki edit read_only');
+      s.signal.throwIfAborted();
+      const saved = saveWikiDraft(s.library, req.draft);
+      if (saved.revision !== req.draft.revision) bridge.emit({ kind: 'library.changed', wikiPath: saved.wikiPath });
+      return saved;
+    }
+    case 'library.history': return listWikiHistory(requireSvc().library, req.wikiPath);
+    case 'library.historyVersion': return readWikiHistory(requireSvc().library, req.wikiPath, req.hash);
+    case 'library.graph': {
+      const s = requireSvc();
+      s.library.refreshIfStale();
+      return libraryGraph(s.library.list());
     }
     case 'queue.digest':
       return queueDigest(requireSvc());
+    case 'queue.imagePreview': {
+      const s = requireSvc();
+      const job = s.store.load().jobs[req.id];
+      if (!job) throw new Error('任务不存在。');
+      assertTaskAccess(job, s.library, id => s.sessions.assertReadable(id));
+      const preview = await readTaskImage(job, s.library, readSafety(s), process.env.PITH_IMAGE_TEXT_HELPER
+        ? sourceBytesReader(process.env.PITH_IMAGE_TEXT_HELPER, 15_000) : undefined, s.signal);
+      assertTaskAccess(job, s.library, id => s.sessions.assertReadable(id));
+      return preview;
+    }
     case 'queue.jobLog': {
       const s = requireSvc();
       if (!/^[A-Za-z0-9_-]+$/.test(req.id)) throw new Error('invalid job id');
+      const job = s.store.load().jobs[req.id];
+      if (!job) throw new Error('任务不存在。');
+      assertTaskAccess(job, s.library, id => s.sessions.assertReadable(id));
       const logPath = path.join(s.config.queueLogDir, `${req.id}.log`);
       try {
         const raw = fs.readFileSync(logPath, 'utf8');
@@ -984,79 +1142,199 @@ async function handle(req: EngineRequest): Promise<unknown> {
         return { log: '(no log file for this job)', path: logPath };
       }
     }
-    case 'queue.retryDead':
-      return resetDead(requireSvc().store);
-    case 'queue.clearDead':
-      return clearDead(requireSvc().store);
+    case 'queue.ignore': {
+      const s = requireSvc();
+      if (s.config.readOnly || s.workerMode !== 'self') throw new Error('当前任务执行器不可用。');
+      const result = ignoreJobs(s.store, req.ids, job => assertTaskAccess(job, s.library, id => s.sessions.assertReadable(id)));
+      bridge.emit({ kind: 'queue.update', digest: queueDigest(s) });
+      return result;
+    }
+    case 'queue.retryDead': {
+      const s = requireSvc();
+      if (s.config.readOnly || s.workerMode !== 'self') throw new Error('当前任务执行器不可用。');
+      const result = retryDeadJobs(s.store, req.ids, job => assertTaskAccess(job, s.library, id => s.sessions.assertReadable(id)));
+      bridge.emit({ kind: 'queue.update', digest: queueDigest(s) });
+      return { ok: true, ...result };
+    }
+    case 'queue.action': {
+      const s = requireSvc();
+      if (s.config.readOnly || s.workerMode !== 'self') throw new Error('当前任务执行器不可用，不能修改任务。');
+      const job = s.store.load().jobs[req.id];
+      if (!job) throw new Error('任务不存在。');
+      assertTaskAccess(job, s.library, id => s.sessions.assertReadable(id));
+      if (req.action !== 'confirmRetry' || !reuseConfirmedSourceJobs(s.store, s.library, req.id).has(req.id))
+        controlJob(s.store, req.id, req.action, s.runningControllers, req.sourceRevision);
+      if (req.action === 'markCompleted') s.scheduler.reconcile(s.store.load().jobs[req.id]);
+      const digest = queueDigest(s);
+      bridge.emit({ kind: 'queue.update', digest });
+      return digest;
+    }
     case 'settings.get':
       return settingsGet();
+    case 'settings.cancelProviderProbe': {
+      const active = providerProbes.get(req.operationId);
+      active?.controller.abort(); await active?.done.catch(() => {});
+      return { ok: true };
+    }
+    case 'settings.probeProvider': {
+      if (typeof req.operationId !== 'string' || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(req.operationId)) throw new ProviderProbeError('invalid_input');
+      if (providerProbes.size) throw new ProviderProbeError('busy');
+      const current = () => { try { return readConfigForUpdate(req.expectedRevision); } catch { throw new ProviderProbeError('config_changed'); } };
+      const s = requireSvc(), snapshot = current();
+      const providers = (snapshot.data.providers ?? {}) as Record<string, unknown>;
+      const name = req.draft?.providerName;
+      const stored = typeof name === 'string' && Object.hasOwn(providers, name) ? providers[name] : undefined;
+      const controller = new AbortController();
+      const signal = AbortSignal.any([controller.signal, s.signal]);
+      const done = probeProvider({ draft: req.draft, action: req.action, stored, config: s.config, signal });
+      providerProbes.set(req.operationId, { controller, done });
+      try {
+        const result = await done;
+        if (signal.aborted) throw new ProviderProbeError('cancelled');
+        current(); return result;
+      } finally { providerProbes.delete(req.operationId); }
+    }
+    case 'watch.cancelPreview': {
+      const active = watchPreviews.get(req.operationId);
+      active?.controller.abort(); await active?.done.catch(() => {});
+      return { ok: true };
+    }
+    case 'watch.preview': {
+      if (typeof req.operationId !== 'string' || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(req.operationId)) throw new Error('Invalid preview operation');
+      if (watchPreviews.size) throw new Error('请等待或取消当前预览。');
+      const s = requireSvc(); const snapshot = readConfigForUpdate(req.expectedRevision);
+      const old = (snapshot.data.watchDirs as Record<string, unknown>[] | undefined)?.find(w => w.path === req.target.path);
+      const controller = new AbortController();
+      const signal = AbortSignal.any([controller.signal, s.signal, AbortSignal.timeout(45_000)]);
+      const done = previewWatchFolder({ draft: req.target, otherPaths: req.otherPaths, old, config: s.config,
+        resolvePlaceholder: process.platform === 'darwin' && process.env.PITH_IMAGE_TEXT_HELPER
+          ? watchPlaceholderResolver(process.env.PITH_IMAGE_TEXT_HELPER) : undefined,
+        library: s.library, queue: s.store, supportedExtensions: s.converters.registry.extensions(), signal });
+      watchPreviews.set(req.operationId, { controller, done });
+      try { const result = await done; signal.throwIfAborted(); readConfigForUpdate(req.expectedRevision); return result; }
+      finally { watchPreviews.delete(req.operationId); }
+    }
+    case 'maintenance.cancel':
+      return cancelMaintenance(req.operationId);
+    case 'maintenance.status':
+      return { active: maintenanceActive(req.operationId) };
+    case 'maintenance.inspect':
+    case 'maintenance.backup':
+    case 'maintenance.verify':
+    case 'maintenance.readSource':
+    case 'maintenance.restoreCopy': {
+      if (shuttingDown) throw new Error('Engine is stopping');
+      const operationId = req.operationId ?? crypto.randomUUID();
+      return runMaintenance(operationId, async signal => {
+        const onPhase = (phase: import('../shared/protocol.js').MaintenancePhase) =>
+          bridge.emit({ kind: 'maintenance.progress', operationId, phase });
+        const options = { signal, onPhase };
+        onPhase('preparing');
+        if (req.kind === 'maintenance.inspect') {
+          const plan = await planConfiguredBackup(requireSvc().config, options);
+          const report = await inspectBackup(plan.paths, configuredRuntimePaths(requireSvc().config), options);
+          return { warnings: plan.warnings, inspection: {
+            roots: report.roots.map(root => ({ source: root.source, missing: root.entries.length === 0,
+              files: root.entries.filter(entry => entry.kind === 'file').length,
+              bytes: root.entries.reduce((sum, entry) => sum + (entry.bytes ?? 0), 0) })),
+            issues: report.issues,
+          } };
+        }
+        if (req.kind === 'maintenance.backup')
+          return backupStoppedEngine(requireSvc().config, req.destination, settingsHost(), {
+            ...options, onRestart: () => onPhase('restarting'),
+          });
+        if (req.kind === 'maintenance.verify') {
+          const manifest = await verifyBackup(req.directory, options);
+          return maintenanceCopyResult(req.directory, manifest);
+        }
+        if (req.kind === 'maintenance.readSource') {
+          const { manifest, sourcePreview } = await readRecoverySource(req.directory, req.wikiPath, options);
+          return { ...maintenanceCopyResult(req.directory, manifest), sourcePreview };
+        }
+        const manifest = await restoreBackupCopy(req.directory, req.destination, configuredBackupPaths(requireSvc().config), options);
+        return maintenanceCopyResult(req.destination, manifest);
+      }).then(result => {
+        bridge.emit({ kind: 'maintenance.finished', operationId, result });
+        return result;
+      }, error => {
+        if (error instanceof EngineCleanupError) startupCleanupFailure = error;
+        bridge.emit({ kind: 'maintenance.finished', operationId, error: (error as Error).message,
+          cancelled: (error as Error).name === 'AbortError' });
+        throw error;
+      });
+    }
     case 'settings.save':
       return saveSettings(req.payload);
     case 'settings.getSoul':
       return getSoul();
     case 'settings.saveSoul':
-      return saveSoul(req.content);
+      return saveSoul(req.content, req.expectedRevision);
     case 'settings.getReview':
       return getReview();
     case 'settings.saveReview':
-      return saveReview(req.content);
+      throw new Error('自动审稿已移除，原 REVIEW.md 保持不变。');
     case 'settings.setActiveProvider': {
       // 即时切换聊天 provider（聊天框下拉 + 设置「对话模型」选择器）：改 activeProvider + 全量重建。
-      const file = readConfigFile();
+      const previous = readConfigSnapshot();
+      const file = previous.data;
       const providers = (file.providers as Record<string, Record<string, unknown>> | undefined) ?? {};
-      let nextProviders = providers;
-      if (req.name && !providers[req.name]) {
-        const synth = synthCliEntry(req.name);
-        if (!synth) throw new Error(`provider not found: ${req.name}`);
-        nextProviders = { ...providers, [req.name]: synth };
-      }
-      fs.writeFileSync(
-        configFilePath(),
-        JSON.stringify({ ...file, providers: nextProviders, activeProvider: req.name }, null, 2) + '\n',
-        'utf8',
-      );
-      await rebuildServices();
+      if (req.name && (!providers[req.name] || (providers[req.name].kind ?? 'openai') !== 'openai'))
+        throw new Error('请选择 API 模型。聊天 CLI 委托已停止，历史配置保留。');
+      await changeConfig(previous, { ...file, activeProvider: req.name });
       return { ok: true };
     }
     case 'settings.setHydrationProvider': {
       // 即时切换水合 provider（设置「水合模型」选择器）：空串=Auto；非空必须是已存在的 API provider。
-      const file = readConfigFile();
+      const previous = readConfigSnapshot();
+      const file = previous.data;
       const providers = (file.providers as Record<string, Record<string, unknown>> | undefined) ?? {};
       if (req.name) {
         const p = providers[req.name];
         if (!p) throw new Error(`provider not found: ${req.name}`);
         if (p.kind && p.kind !== 'openai') throw new Error(`水合 provider 必须是 API provider，${p.kind} 不能做批量水合`);
       }
-      fs.writeFileSync(
-        configFilePath(),
-        JSON.stringify({ ...file, hydrationProvider: req.name }, null, 2) + '\n',
-        'utf8',
-      );
-      await rebuildServices();
+      await changeConfig(previous, { ...file, hydrationProvider: req.name });
       return { ok: true };
     }
-    case 'settings.setReviewProvider': {
-      // 即时切换审稿 provider（设置「审稿模型」选择器）：空串=同 writer；非空须是已存在的 provider。
-      // openai → 独立 API client；委托型 CLI（claude-code/codex）→ 每轮 spawn 该 CLI 当 reviewer。
-      // 若选了本机检测到但还没建 entry 的 CLI（如 chat 用 API、review 想用 codex）→ 现合成 entry。
-      const file = readConfigFile();
-      const providers = (file.providers as Record<string, Record<string, unknown>> | undefined) ?? {};
-      let nextProviders = providers;
-      if (req.name && !providers[req.name]) {
-        const synth = synthCliEntry(req.name);
-        if (!synth) throw new Error(`provider not found: ${req.name}`);
-        nextProviders = { ...providers, [req.name]: synth };
-      }
-      fs.writeFileSync(
-        configFilePath(),
-        JSON.stringify({ ...file, providers: nextProviders, reviewProvider: req.name }, null, 2) + '\n',
-        'utf8',
-      );
-      await rebuildServices();
-      return { ok: true };
+    case 'settings.setReviewProvider':
+      throw new Error('自动审稿已移除；原模型配置保持不变。');
+    case 'weread.status': return requireSvc().wereadConnection.status();
+    case 'weread.test': return requireSvc().wereadConnection.test(req);
+    case 'weread.save': return requireSvc().wereadConnection.save(req.token, req.capabilities);
+    case 'weread.capabilities': return requireSvc().wereadConnection.setCapabilities(req.expectedRevision, req.capabilities);
+    case 'weread.disconnect': return requireSvc().wereadConnection.disconnect(req.expectedRevision);
+    case 'weread.read': return requireSvc().wereadConnection.readData(req.operationId, req.expectedRevision, req.target);
+    case 'weread.import': {
+      const s = requireSvc(); const result = await s.wereadConnection.import(req);
+      bridge.emit({ kind: 'queue.update', digest: queueDigest(s) });
+      return result;
     }
-    case 'skills.list':
-      return skillsList();
+    case 'weread.cancel': await svc?.wereadConnection.cancel(req.operationId); return { ok: true };
+    case 'lark.profiles': return requireSvc().larkSetup.profiles(req.operationId);
+    case 'lark.configure': return requireSvc().larkSetup.configure(req);
+    case 'lark.beginLogin': return requireSvc().larkSetup.begin(req);
+    case 'lark.completeLogin': return requireSvc().larkSetup.complete(req.operationId);
+    case 'lark.test': return requireSvc().larkSetup.test(req);
+    case 'lark.cancel': await svc?.larkSetup.cancel(req.operationId); return { ok: true };
+    case 'lark.status': return requireSvc().larkSetup.status();
+    case 'lark.save': return requireSvc().larkSetup.save(req.operationId, req.token);
+    case 'lark.disconnect': return requireSvc().larkSetup.disconnect(req.expectedRevision);
+    case 'lark.read': return requireSvc().larkSetup.readData(req);
+    case 'lark.import': {
+      const s = requireSvc(); const result = await s.larkSetup.import(req);
+      bridge.emit({ kind: 'queue.update', digest: queueDigest(s) }); return result;
+    }
+    case 'mcp.inspect': return requireSvc().mcpConnections.inspect(req.json, req.expectedRevision, req.id);
+    case 'mcp.edit': return requireSvc().mcpConnections.edit(req.id, req.expectedRevision, req.portable);
+    case 'mcp.list': return requireSvc().mcpConnections.list();
+    case 'mcp.test': return requireSvc().mcpConnections.test(req);
+    case 'mcp.cancelTest': await svc?.mcpConnections.cancelTest(req.operationId); return { ok: true };
+    case 'mcp.save': return requireSvc().mcpConnections.save(req.token, req.selected);
+    case 'mcp.connect': return requireSvc().mcpConnections.connect(req.id, req.expectedRevision);
+    case 'mcp.disconnect': return requireSvc().mcpConnections.disconnect(req.id, req.expectedRevision);
+    case 'mcp.remove': return requireSvc().mcpConnections.disconnect(req.id, req.expectedRevision, true);
+    case 'skills.list': return skillsList();
     case 'skills.install': {
       const s = requireSvc();
       installSkillFromSource(req.name, s.config); // 复制 bundled → skillDirs[0]
@@ -1073,10 +1351,12 @@ async function handle(req: EngineRequest): Promise<unknown> {
       return runSkillProbe(req.name);
     case 'schedule.list': {
       const s = requireSvc();
-      return s.scheduleService.list().map((t) => scheduleTaskToDTO(s.scheduleService, t));
+      if (req.calendarMonth !== undefined) scheduleCalendarWindow(req.calendarMonth);
+      return s.scheduleService.list().map((t) => scheduleTaskToDTO(s.scheduleService, t, req.calendarMonth));
     }
     case 'schedule.create': {
       const s = requireSvc();
+      if (s.config.readOnly) throw new Error('Scheduled task read_only');
       const p = req.payload;
       const task = s.scheduleService.create({
         input: p.input,
@@ -1092,6 +1372,7 @@ async function handle(req: EngineRequest): Promise<unknown> {
     }
     case 'schedule.update': {
       const s = requireSvc();
+      if (s.config.readOnly) throw new Error('Scheduled task read_only');
       const p = req.payload;
       const task = s.scheduleService.update(req.id, {
         input: p.input,
@@ -1107,208 +1388,71 @@ async function handle(req: EngineRequest): Promise<unknown> {
     }
     case 'schedule.delete': {
       const s = requireSvc();
+      if (s.config.readOnly) throw new Error('Scheduled task read_only');
       const deleted = s.scheduleService.delete(req.id);
       bridge.emit({ kind: 'schedule.update' });
       return { ok: deleted };
     }
     case 'schedule.runNow': {
       const s = requireSvc();
-      s.scheduler.runNow(req.id);
-      return { ok: true };
+      if (s.config.readOnly || s.workerMode !== 'self') throw new Error('当前任务执行器不可用。');
+      const jobId = s.scheduler.runNow(req.id);
+      bridge.emit({ kind: 'queue.update', digest: queueDigest(s) });
+      return { ok: true, jobId };
     }
     case 'skills.setEnv':
       setSkillEnv(req.key, req.value);
       return { ok: true };
-    case 'dashboard.data': {
-      const s = requireSvc();
-      const data = await collectDashboardData(s.config, s.converters.registry);
-      const dto: DashboardDTO = {
-        wikiRoot: data.wikiRoot,
-        provider: data.provider,
-        model: data.model,
-        ready: data.ready,
-        collections: data.collections,
-        watchDirs: data.watchDirs,
-        extensions: data.registeredExtensions,
-      };
-      return dto;
+    case 'app.shutdown':
+      throw new Error('Shutdown must be handled by the Engine lifecycle guard.');
+    default: {
+      const unhandled: never = req;
+      throw new Error(`unknown request: ${(unhandled as { kind: string }).kind}`);
     }
-    default:
-      throw new Error(`unknown request: ${(req as { kind: string }).kind}`);
   }
 }
 
 /* ───────────────────────── settings ───────────────────────── */
 
-function configFilePath(): string {
-  return path.join(pithWikiHome(), 'config.json');
-}
-
-/** SOUL.md 的规范落点：pith home 下的单份文件（桌面端全局单工作区）。 */
+/** Edit the same explicit override used by the active runtime, or the global default. */
 function soulFilePath(): string {
-  return path.join(pithWikiHome(), 'SOUL.md');
+  return editableSoulPath(requireSvc().config);
 }
 
 /** 读 SOUL.md 内容供设置页编辑（不存在 → 空串）。 */
 function getSoul(): SoulDTO {
-  const p = soulFilePath();
-  let content = '';
-  try {
-    content = fs.readFileSync(p, 'utf8');
-  } catch {
-    content = '';
-  }
-  return { content, path: p };
+  return readSettingsDocument(soulFilePath());
 }
 
-/**
- * 写 SOUL.md 并全量重建 Engine（soul 在 Agent 构造时烘焙进 system prompt，改后需重建）。
- * 空内容 = 删除 SOUL.md（loadSoul 视作"无 soul"，不再往 prompt 追加 Voice 段）。
- */
-async function saveSoul(content: string): Promise<{ ok: true }> {
-  const p = soulFilePath();
-  const trimmed = content.trim();
-  if (trimmed) {
-    fs.mkdirSync(path.dirname(p), { recursive: true });
-    fs.writeFileSync(p, trimmed + '\n', 'utf8');
-  } else {
-    try {
-      fs.rmSync(p);
-    } catch {
-      /* 本就不存在，无需处理 */
-    }
-  }
-  await rebuildServices();
-  return { ok: true };
+async function saveSoul(content: string, expectedRevision: string): Promise<SoulDTO> {
+  return updateSettingsDocument(soulFilePath(), content, expectedRevision, settingsHost());
 }
 
-/* ───────────────────────── 审稿模式（ReviewingAgent） ───────────────────────── */
-
-/** reviewer agent 的系统人设——真正的评审指令每轮由 buildReviewPrompt 作为用户消息给出。 */
-const REVIEWER_SYSTEM_PROMPT =
-  '你是 pith 的审稿人。严格按用户消息中的格式与标准输出裁决,首行必须是 `VERDICT: PASS` 或 `VERDICT: REVISE`。' +
-  '只做评审:不要创建或修改任何文件,不要调用写入 / 入库 / 排程类工具。';
-
-/** 审核标准落点:`<pithHome>/REVIEW.md`。 */
-function reviewFilePath(): string {
-  return path.join(pithWikiHome(), 'REVIEW.md');
-}
-
-/** 审核标准来源:REVIEW.md;不存在 → 空串 → ReviewingAgent 用内置默认 rubric。 */
-function getReviewRubric(): string {
-  try {
-    return fs.readFileSync(reviewFilePath(), 'utf8');
-  } catch {
-    return '';
-  }
-}
-
-/** 读 REVIEW.md 供设置页编辑(与 getSoul 对称)。 */
+/** Legacy REVIEW.md remains readable without enabling any automatic reviewer. */
 function getReview(): SoulDTO {
-  return { content: getReviewRubric(), path: reviewFilePath() };
+  return readSettingsDocument(path.join(pithWikiHome(), 'REVIEW.md'));
 }
 
-/** 写 REVIEW.md 并全量重建(rubric 在 Agent 构造时读入);空内容 = 删除(回落默认 rubric)。 */
-async function saveReview(content: string): Promise<{ ok: true }> {
-  const p = reviewFilePath();
-  const trimmed = content.trim();
-  if (trimmed) {
-    fs.mkdirSync(path.dirname(p), { recursive: true });
-    fs.writeFileSync(p, trimmed + '\n', 'utf8');
-  } else {
-    try {
-      fs.rmSync(p);
-    } catch {
-      /* 本就不存在 */
-    }
-  }
-  await rebuildServices();
-  return { ok: true };
-}
-
-/** 留痕(做法 B):把审稿轨迹追加到 transcript 目录,不进会话历史。 */
-function writeReviewTrace(transcriptsDir: string, sessionId: string, trace: ReviewTrace): void {
-  try {
-    fs.mkdirSync(transcriptsDir, { recursive: true });
-    const stamp = new Date().toISOString();
-    const passed = trace.rounds.at(-1)?.verdict === 'PASS';
-    const head = `## ${stamp} · ${passed ? `PASS(${trace.rounds.length}轮)` : `EXHAUSTED(${trace.rounds.length}轮未过)`}`;
-    const body = trace.rounds
-      .map((r) => {
-        const issues = r.verdict === 'REVISE' ? `\n${r.issues}\n` : '';
-        return `### 第${r.round}轮 — ${r.verdict}${issues}\n<details><summary>本轮草稿</summary>\n\n${r.draft}\n\n</details>`;
-      })
-      .join('\n\n');
-    const md = `${head}\n\n**任务**: ${trace.task}\n\n${body}\n\n---\n\n`;
-    fs.appendFileSync(path.join(transcriptsDir, `review-${sessionId}.md`), md, 'utf8');
-  } catch {
-    /* 留痕失败不应影响对话主流程 */
-  }
-}
-
-function readConfigFile(): Record<string, unknown> {
-  try {
-    return JSON.parse(fs.readFileSync(configFilePath(), 'utf8')) as Record<string, unknown>;
-  } catch {
-    return {};
-  }
-}
-
-function maskKey(key: string): string {
-  if (key.length <= 7) return '•••';
-  return `${key.slice(0, 3)}…${key.slice(-4)}`;
-}
-
-/** 委托型 CLI 未配 model 时的默认模型别名（用户可在设置里改）。 */
-const DELEGATE_DEFAULT_MODELS: Record<DelegateKind, string> = {
-  'claude-code': 'sonnet',
-  // codex 默认模型用当前最新别名。订阅走 ~/.codex/auth.json，无需 key。
-  codex: 'gpt-5.6-sol',
-  // pi 空 model = 用 pi settings.json 里的默认模型（它自己有模型目录 + /login 订阅），
-  // 不写死某个模型名，避免与用户实际有额度的 provider 不匹配。
-  pi: '',
-};
-
-/**
- * 为「设置里直接选了本机检测到的 CLI（claude-code/codex/pi）但还没建过 entry」的情况合成一条最小
- * provider entry：binary 回填检测到的绝对路径（GUI 子进程 PATH 可能很瘦，裸名可能找不到）。
- * 非 CLI 名 → null（调用方据此报「provider not found」）。setActiveProvider / setReviewProvider 共用。
- */
-function synthCliEntry(name: string): Record<string, unknown> | null {
-  if (!isDelegateKind(name)) return null;
-  const bin = resolveBinaryPath(DELEGATE_BINARIES[name]);
+function settingsHost(): SettingsHost {
   return {
-    kind: name,
-    // ProviderSchema.model 是 min(1)，pi 的「用 pi 默认模型」用 'default' 占位，
-    // PiAgent 见到它就不传 --model（见 normalizeDelegateModel）。
-    model: DELEGATE_DEFAULT_MODELS[name] || 'default',
-    ...(bin ? { binary: bin } : {}),
+    stop: async () => { assertEngineUsable(); await svc?.stop(); svc = null; },
+    start: async () => { svc = await initServices(); },
+    ready: () => bridge.emit({ kind: 'engine.ready' }),
   };
 }
 
-/** 本机可作为聊天后端的 CLI 检测（claude-code / codex / pi）。取已配置 binary，否则探测默认名。 */
-function detectClis(providersRaw: Record<string, Record<string, unknown>>): CliDTO[] {
-  const binOf = (kind: DelegateKind): string => {
-    const e = Object.values(providersRaw).find((p) => p.kind === kind);
-    return typeof e?.binary === 'string' && e.binary
-      ? (e.binary as string)
-      : DELEGATE_BINARIES[kind];
-  };
-  const labels: Record<DelegateKind, string> = {
-    'claude-code': 'Claude Code CLI',
-    codex: 'Codex CLI',
-    pi: 'pi CLI',
-  };
-  return (['claude-code', 'codex', 'pi'] as DelegateKind[]).map((kind) => ({
-    id: kind,
-    label: labels[kind],
-    present: Boolean(resolveBinaryPath(binOf(kind))),
-  }));
+async function changeConfig(previous: ConfigSnapshot, next: Record<string, unknown>): Promise<void> {
+  await updateEngineConfig(previous, next, settingsHost());
+}
+
+function maskKey(_key: string): string {
+  return '••••••••';
 }
 
 /** 设置界面的读取视图：来自 config.json 原文 + env 解析状态；key 永不回传明文。 */
 function settingsGet(): SettingsDTO {
-  const file = readConfigFile();
+  const snapshot = readConfigSnapshot();
+  const file = snapshot.data;
   const providersRaw =
     (file.providers as Record<string, Record<string, unknown>> | undefined) ?? {};
   const providers: ProviderDTO[] = Object.entries(providersRaw).map(([name, p]) => {
@@ -1334,9 +1478,7 @@ function settingsGet(): SettingsDTO {
       reasoningEffort: typeof p.reasoningEffort === 'string' ? p.reasoningEffort : undefined,
       verbosity: typeof p.verbosity === 'string' ? p.verbosity : undefined,
       reasoningEfforts: [...reasoningEffortsFor(kind)],
-      modelOptions: kind === 'codex'
-        ? readCodexModelOptions(process.env.CODEX_HOME || path.join(os.homedir(), '.codex'))
-        : kind === 'claude-code' ? ['sonnet', 'opus', 'haiku'].map((id) => ({ id })) : [],
+      modelOptions: [],
       supportsJsonMode: p.supportsJsonMode !== false,
       keySource: effectiveLiteral ? 'literal' : envVar ? 'env' : 'none',
       keyMasked: effectiveLiteral ? maskKey(effectiveLiteral) : undefined,
@@ -1348,17 +1490,25 @@ function settingsGet(): SettingsDTO {
     path: String(w.path ?? ''),
     collectionFromSubdir: w.collectionFromSubdir === true,
     initialScan: w.initialScan === true,
+    processing: w.processing === 'source' ? 'source' as const : 'wiki' as const,
+    enabled: w.enabled !== false,
+    recursive: w.recursive !== false,
+    extensions: Array.isArray(w.extensions) ? w.extensions as string[] : undefined,
+    collection: typeof w.collection === 'string' ? w.collection : undefined,
+    fallbackCollection: typeof w.fallbackCollection === 'string' ? w.fallbackCollection : undefined,
   }));
   return {
     activeProvider: String(file.activeProvider ?? ''),
+    notifications: ConfigSchema.shape.notifications.parse(file.notifications),
     hydrationProvider: String(file.hydrationProvider ?? ''),
     reviewProvider: String(file.reviewProvider ?? ''),
     providers,
-    availableClis: detectClis(providersRaw),
+    availableClis: [],
     watchDirs,
     additionalReadPaths: ((file.additionalReadPaths as string[] | undefined) ?? []).map(String),
     readOnly: file.readOnly === true,
     configPath: configFilePath(),
+    revision: configRevision(snapshot),
   };
 }
 
@@ -1369,10 +1519,12 @@ function settingsGet(): SettingsDTO {
  */
 async function saveSettings(payload: SettingsSaveDTO): Promise<{ ok: true }> {
   // —— 校验（落盘前） ——
-  if (!payload.providers.length) throw new Error('at least one provider is required');
   const names = new Set(payload.providers.map((p) => p.name));
-  if (!names.has(payload.activeProvider))
+  if (names.size !== payload.providers.length) throw new Error('provider names must be unique');
+  if (!names.has(payload.activeProvider) && (payload.activeProvider || names.size))
     throw new Error('activeProvider must be one of providers');
+  if (payload.hydrationProvider && !payload.providers.some(p => p.name === payload.hydrationProvider && p.kind === 'openai'))
+    throw new Error('hydrationProvider must be an API provider');
   for (const p of payload.providers) {
     if (!/^[a-z0-9][a-z0-9-]*$/i.test(p.name)) throw new Error(`invalid provider name: ${p.name}`);
     // 委托型 CLI（claude-code/codex）不走 HTTP，无需 baseURL；openai 必须是合法 URL。
@@ -1389,52 +1541,42 @@ async function saveSettings(payload: SettingsSaveDTO): Promise<{ ok: true }> {
     if (!path.isAbsolute(w.path)) throw new Error(`watch dir must be absolute: ${w.path}`);
   }
 
-  const file = readConfigFile();
-  const prevRaw = fs.existsSync(configFilePath())
-    ? fs.readFileSync(configFilePath(), 'utf8')
-    : null;
+  const previous = readConfigForUpdate(payload.expectedRevision);
+  const file = previous.data;
 
   // —— providers merge：从既有 entry 出发，保留 apiKeyEnv 等未管理字段 ——
   const oldProviders =
     (file.providers as Record<string, Record<string, unknown>> | undefined) ?? {};
-  const nextProviders: Record<string, Record<string, unknown>> = {};
+  const nextProviders: Record<string, Record<string, unknown>> = Object.fromEntries(
+    Object.entries(oldProviders).filter(([, p]) => isDelegateKind(p.kind as string | undefined)));
+  if (isDelegateKind(oldProviders[payload.activeProvider]?.kind as string | undefined) && payload.activeProvider !== file.activeProvider)
+    throw new Error('聊天 CLI 已退役，请选择 API 服务。');
   for (const p of payload.providers) {
+    if (isDelegateKind(p.kind)) {
+      const existing = oldProviders[p.name];
+      if (!existing || existing.kind !== p.kind) throw new Error('不再添加聊天 CLI；旧配置仅保留兼容读取。');
+      nextProviders[p.name] = { ...existing };
+      continue;
+    }
+    if (isDelegateKind(oldProviders[p.name]?.kind as string | undefined))
+      throw new Error('请使用新名称添加 API 服务，旧 CLI 配置保持不变。');
     const base = { ...(oldProviders[p.name] ?? {}) }; // 保留 apiKeyEnv / binary / mcpConfigPath 等未管理字段
     base.kind = p.kind;
     base.model = p.model;
     if (p.supportsJsonMode) delete base.supportsJsonMode;
     else base.supportsJsonMode = false;
-    if (isDelegateKind(p.kind)) {
-      // 委托型 CLI 不写空 baseURL（否则下次 load 的 url 校验会失败）。
-      delete base.baseURL;
-      // claude-code 的密钥存 oauthToken；codex/pi 的 API-key 模式存 apiKey（留空=订阅，
-      // 分别走 ~/.codex/auth.json 与 ~/.pi/agent/auth.json）。
-      if (p.newApiKey && p.newApiKey.trim()) {
-        if (p.kind === 'claude-code') base.oauthToken = p.newApiKey.trim();
-        else base.apiKey = p.newApiKey.trim();
-      }
-      // 在「对话模型」里直接选了本机检测到的 CLI（无 binary）→ 回填检测到的绝对路径，
-      // 这样 GUI 子进程即使 PATH 很瘦也能 spawn（裸名 'claude'/'codex'/'pi' 可能找不到）。
-      if (!base.binary) {
-        const detected = resolveBinaryPath(DELEGATE_BINARIES[p.kind]);
-        if (detected) base.binary = detected;
-      }
-    } else {
-      base.baseURL = p.baseURL;
-      if (p.newApiKey && p.newApiKey.trim()) base.apiKey = p.newApiKey.trim();
-    }
+    base.baseURL = p.baseURL;
+    if (p.newApiKey && p.newApiKey.trim()) base.apiKey = p.newApiKey.trim();
     nextProviders[p.name] = applyProviderModelSettings(base, p);
   }
 
   // —— watchDirs merge：按 path 保留旧 entry 的高级字段（subdirAlias/ignore…） ——
   const oldWatch = (file.watchDirs as Record<string, unknown>[] | undefined) ?? [];
   const oldByPath = new Map(oldWatch.map((w) => [String(w.path ?? ''), w]));
-  const nextWatch = payload.watchDirs.map((w) => ({
-    ...(oldByPath.get(w.path) ?? {}),
-    path: w.path,
-    collectionFromSubdir: w.collectionFromSubdir,
-    initialScan: w.initialScan,
-  }));
+  const nextWatch = payload.watchDirs.map(w => mergeWatchDirectory(oldByPath.get(w.path), w));
+  for (const w of nextWatch) {
+    if (!oldByPath.has(w.path)) assertWatchFolderOverlap(w.path, nextWatch.filter(other => other !== w).map(other => other.path));
+  }
 
   // —— additionalReadPaths 联动：移除被删 watch 目录，并入新增 watch 目录 ——
   const oldWatchPaths = new Set(oldWatch.map((w) => String(w.path ?? '')));
@@ -1446,6 +1588,10 @@ async function saveSettings(payload: SettingsSaveDTO): Promise<{ ok: true }> {
 
   const next = {
     ...file,
+    ...(payload.notifications === undefined ? {} : { notifications: {
+      ...(file.notifications && typeof file.notifications === 'object' && !Array.isArray(file.notifications) ? file.notifications : {}),
+      ...payload.notifications,
+    } }),
     providers: nextProviders,
     activeProvider: payload.activeProvider,
     hydrationProvider: payload.hydrationProvider,
@@ -1455,43 +1601,8 @@ async function saveSettings(payload: SettingsSaveDTO): Promise<{ ok: true }> {
   };
   if (!payload.readOnly) delete (next as Record<string, unknown>).readOnly;
 
-  // —— 落盘 + 事务化重建 ——
-  fs.mkdirSync(path.dirname(configFilePath()), { recursive: true });
-  fs.writeFileSync(configFilePath(), JSON.stringify(next, null, 2) + '\n', 'utf8');
-  svc?.stop();
-  svc = null;
-  try {
-    svc = await initServices();
-  } catch (err) {
-    // 回滚：恢复旧文件，用旧配置重建（尽力而为），错误抛回 UI
-    if (prevRaw !== null) fs.writeFileSync(configFilePath(), prevRaw, 'utf8');
-    else fs.rmSync(configFilePath(), { force: true });
-    try {
-      svc = await initServices();
-    } catch {
-      /* 旧配置也起不来：保持未初始化，UI 会看到 engine not initialized */
-    }
-    throw new Error(
-      `settings rejected — engine failed to start with new config: ${(err as Error).message}`,
-    );
-  }
-  bridge.emit({ kind: 'engine.ready' });
+  await changeConfig(previous, next);
 
-  // 切到委托型 CLI（claude-code/codex/pi）但找不到 pith-mcp 配置 → 能聊天但读不到知识库，给个非阻塞提示。
-  const activeEntry = nextProviders[payload.activeProvider];
-  if (isDelegateKind(activeEntry?.kind as string | undefined)) {
-    const label = DELEGATE_LABELS[activeEntry.kind as DelegateKind];
-    const mcp =
-      typeof activeEntry.mcpConfigPath === 'string'
-        ? activeEntry.mcpConfigPath
-        : path.join(pithWikiHome(), 'pith-mcp.json');
-    if (!fs.existsSync(mcp)) {
-      emitNotice(
-        'warning',
-        `已切到 ${label}，但未找到 pith-mcp 配置（${mcp}）—— 现在能聊天但读不到你的知识库。请在该 provider 的 mcpConfigPath 指向一个 pith-mcp 配置文件。`,
-      );
-    }
-  }
   return { ok: true };
 }
 
@@ -1499,7 +1610,8 @@ async function saveSettings(payload: SettingsSaveDTO): Promise<{ ok: true }> {
 
 /** 安装/卸载 skill 后全量重建：让新 skill 的工具挂载与 catalog 在新会话生效。 */
 async function rebuildServices(): Promise<void> {
-  svc?.stop();
+  assertEngineUsable();
+  await svc?.stop();
   svc = null;
   svc = await initServices();
   bridge.emit({ kind: 'engine.ready' });
@@ -1520,27 +1632,18 @@ function skillReqStatus(sk: Skill): SkillReqDTO[] {
 /** 技能页数据：策展的 bundled 建议清单 + 安装状态 + 所需 appkey 的配置状态。 */
 function skillsList(): SkillsDTO {
   const s = requireSvc();
-  const installed = new Set(s.skillRegistry.list().map((sk) => sk.name));
-  const skills: SkillCardDTO[] = listBundledSkills().map((b) => {
-    const isInstalled = installed.has(b.name);
-    // 已装：从 registry 取（已安装版本的 http_allow）；未装：从 bundled 源目录读
-    let sk: Skill | undefined = isInstalled ? s.skillRegistry.get(b.name) : undefined;
-    if (!sk) {
-      try {
-        sk = loadSkill(b.dir);
-      } catch {
-        sk = undefined;
-      }
-    }
-    return {
-      name: b.name,
-      description: b.description,
-      installed: isInstalled,
-      requiredEnv: sk ? skillEnvStatus(sk) : [],
-      requires: sk ? skillReqStatus(sk) : [],
-      testable: !!sk?.test,
-    };
+  const installed = s.skillRegistry.list();
+  const names = new Set(installed.map(skill => skill.name));
+  const card = (skill: Skill, isInstalled: boolean): SkillCardDTO => ({
+    name: skill.name, description: skill.description, installed: isInstalled,
+    requiredEnv: skillEnvStatus(skill), requires: skillReqStatus(skill), testable: Boolean(skill.test),
   });
+  const skills = installed.map(skill => card(skill, true));
+  for (const bundled of listBundledSkills()) {
+    if (names.has(bundled.name)) continue;
+    skills.push(card(loadSkill(bundled.dir), false));
+  }
+  skills.sort((a, b) => a.name.localeCompare(b.name));
   return { skills };
 }
 
@@ -1556,7 +1659,8 @@ async function runSkillProbe(name: string): Promise<SkillTestResultDTO> {
   const probe = skill.test;
   if (!probe) return { ok: false, detail: '该 skill 未声明自测探针' };
 
-  const ctx = buildContext(s.config, s.client, s.library, {
+  const ctx = buildContext(s.config, s.library, {
+    hydrator: s.hydrator,
     converterRegistry: s.converters.registry,
     converterCache: s.converters.cache,
     skillRegistry: s.skillRegistry,
@@ -1565,6 +1669,18 @@ async function runSkillProbe(name: string): Promise<SkillTestResultDTO> {
   });
 
   try {
+    if (name === 'lark' && probe.kind === 'command' && probe.command === 'lark-cli' &&
+      probe.args[0] === 'auth' && probe.args[1] === 'status' && skill.commands.includes('lark-cli')) {
+      const client = new LarkClient({ cwd: s.config.workspaceRoot });
+      try { await client.test(); return { ok: true, detail: '飞书用户身份已验证；具体文档权限需在读取时检查。' }; }
+      finally { client.close(); }
+    }
+    if (name === 'weread' && probe.kind === 'http' && probe.url === WEREAD_GATEWAY &&
+        skill.httpAllow.some(rule => rule.host === 'i.weread.qq.com' && rule.auth_env === 'WEREAD_API_KEY')) {
+      const client = new WeReadClient(() => process.env.WEREAD_API_KEY);
+      try { await client.test(); return { ok: true, detail: '微信读书授权有效，可读取个人笔记本。' }; }
+      finally { client.close(); }
+    }
     if (probe.kind === 'command') {
       return await runSkillCommandProbe(probe.command, probe.args, ctx);
     }
@@ -1581,53 +1697,62 @@ async function runSkillProbe(name: string): Promise<SkillTestResultDTO> {
 
 const ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
-/**
- * 配置 skill 的 appkey：upsert 写 config.json 的 `secrets` map（持久化，密钥唯一源）+
- * 直接写引擎进程 process.env（即时生效——http_request 调用时才读 process.env，无需重建/重启）。
- * value 为空 = 清除该 key（同时从 secrets 删 + 从 process.env delete）。
- * secrets 在引擎启动时由 loadConfigFromEnv 灌进 process.env，运行期改动靠这里直接设。
+/** Persist skill credentials atomically, then reconcile file-owned environment values.
+ * Removing a file credential does not erase a higher-priority shell credential.
  */
 function setSkillEnv(key: string, value: string): void {
-  if (!ENV_NAME_RE.test(key)) throw new Error(`invalid env var name: ${key}`);
+  if (!ENV_NAME_RE.test(key)) throw new Error('invalid env var name');
   const clean = value.replace(/[\r\n]/g, '').trim();
-  const file = readConfigFile();
+  const previous = readConfigSnapshot();
+  const file = previous.data;
   const secrets = { ...((file.secrets as Record<string, string> | undefined) ?? {}) };
   if (clean) secrets[key] = clean;
   else delete secrets[key];
   const next = { ...file, secrets };
-  fs.mkdirSync(path.dirname(configFilePath()), { recursive: true });
-  fs.writeFileSync(configFilePath(), JSON.stringify(next, null, 2) + '\n', 'utf8');
-  if (clean) process.env[key] = clean;
-  else delete process.env[key];
+  previewConfigFile(next);
+  saveConfigSnapshot(previous, next);
+  applyConfigSecrets(secrets);
 }
 
-/** onboarding 写入全局 config.json 的 providers map + activeProvider。 */
-function saveOnboarding(provider: string, baseURL: string, model: string, apiKey: string): void {
-  const file = path.join(pithWikiHome(), 'config.json');
-  let existing: Record<string, unknown> = {};
-  try {
-    existing = JSON.parse(fs.readFileSync(file, 'utf8')) as Record<string, unknown>;
-  } catch {
-    /* 首次创建 */
-  }
-  const providers = (existing.providers as Record<string, unknown> | undefined) ?? {};
-  providers[provider] = { baseURL, model, apiKey };
-  const next = { ...existing, providers, activeProvider: provider };
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, JSON.stringify(next, null, 2) + '\n', 'utf8');
+/** Onboarding uses the same configured path, validation and recovery as Settings. */
+async function saveOnboarding(provider: string, baseURL: string, model: string, apiKey: string): Promise<void> {
+  if (!/^[a-z0-9][a-z0-9-]*$/i.test(provider)) throw new Error('invalid provider name');
+  const previous = readConfigSnapshot();
+  const file = previous.data;
+  const providers = (file.providers as Record<string, Record<string, unknown>> | undefined) ?? {};
+  const next = {
+    ...file,
+    providers: { ...providers, [provider]: { ...providers[provider], kind: 'openai', baseURL, model, apiKey } },
+    activeProvider: provider,
+  };
+  await changeConfig(previous, next);
 }
 
 /* ───────────────────────── boot ───────────────────────── */
 
-const bridge = makeBridgeServer(transport, handle);
+const bridge = makeBridgeServer(transport, guardEngineRequests({
+  handle,
+  ready: () => boot,
+  assertUsable: assertEngineUsable,
+  isUpdatePrepared: () => preparedUpdate !== null,
+  cancelStartup: () => { shuttingDown = true; cancelMaintenance(); cancelStartup?.(); },
+  stop: async (acceptedRequests) => {
+    await svc?.stop(acceptedRequests); svc = null;
+    preparedUpdate?.lease.release(); preparedUpdate = null;
+    assertEngineUsable();
+    profileLease?.release(); profileLease = undefined;
+  },
+}));
 
-initServices()
+const boot = initServices()
   .then((s) => {
     svc = s;
+    if (s.recovery) emitNotice('info', '正在只读核对恢复副本：任务、设置修改与外部连接均已停用。');
     bridge.emit({ kind: 'engine.ready' });
-  })
-  .catch((err: Error) => {
-    emitNotice('error', `engine init failed: ${err.message}`);
   });
+void boot.catch((err: Error) => {
+  emitNotice('error', `engine init failed: ${err.message}`);
+});
 
-process.on('exit', () => svc?.stop());
+// Async work cannot be drained in Node's exit event. Main requests app.shutdown
+// and waits for its acknowledgement before terminating this process.

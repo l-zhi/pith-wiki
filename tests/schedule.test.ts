@@ -107,7 +107,7 @@ describe('ScheduleService', () => {
     expect(svc.list()).toHaveLength(0);
   });
 
-  it('review 默认 false，可创建时开启、update 切换', () => {
+  it('preserves legacy review metadata when reading and updating schedule state', () => {
     const def = svc.create({ input: '默认任务', schedule: { kind: 'cron', expr: '0 9 * * *', tz: 'UTC' } });
     expect(def.review).toBe(false);
 

@@ -164,7 +164,7 @@ jobs:
               exit 1
             fi
           else
-            gh release create "$tag" --verify-tag --draft --notes-file "$notes" --title "pith $tag"
+            gh release create "$tag" --verify-tag --draft --notes-file "$notes" --title "Pith $tag"
           fi
           gh release upload "$tag" release-assets/* --clobber
-          gh release edit "$tag" --title "pith $tag" --notes-file "$notes" --draft=false --latest
+          gh release edit "$tag" --title "Pith $tag" --notes-file "$notes" --draft=false --latest

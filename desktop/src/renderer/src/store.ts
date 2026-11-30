@@ -1,9 +1,9 @@
+import { documentMention } from './mentions';
+export { parseScopeFromText } from './mentions';
 import { create } from 'zustand';
 import type {
   BootstrapDTO,
   CollectionInfo,
-  DashboardDTO,
-  DisplayItem,
   EngineEvent,
   EntryDetail,
   EntryRefDTO,
@@ -11,10 +11,14 @@ import type {
   GraphDTO,
   MentionTreeDTO,
   QueueDigestDTO,
+  QueueRetryResultDTO,
+  QueueIgnoreResultDTO,
   ScheduledTaskDTO,
   ScheduleSavePayload,
   ScopeDTO,
   SessionMeta,
+  SessionResumeDTO,
+  SessionRuntime,
   SettingsDTO,
   SettingsSaveDTO,
   SoulDTO,
@@ -23,13 +27,14 @@ import type {
   SkillTestResultDTO,
 } from '../../shared/protocol';
 import { bridge } from './bridge';
+import { browserPath, collectionBrowseRoot } from './libraryTree';
 import i18n, { resolveLang, storedLangPref, type LangPref } from './i18n';
 
 /* ───────── chat item model ───────── */
 
 export type ChatItem =
   | { id: string; kind: 'user'; text: string }
-  | { id: string; kind: 'assistant'; text: string; refs?: EntryRefDTO[]; browsed?: EntryRefDTO[] }
+  | { id: string; kind: 'assistant'; text: string; runtime?: SessionRuntime; refs?: EntryRefDTO[]; browsed?: EntryRefDTO[] }
   | {
       id: string;
       kind: 'tool';
@@ -42,7 +47,7 @@ export type ChatItem =
       id: string;
       kind: 'approval';
       approvalId: string;
-      approvalKind: 'exec';
+      approvalKind: 'exec' | 'mcp';
       path: string;
       preview: string;
       decided: 'yes' | 'no' | 'always' | null;
@@ -57,6 +62,8 @@ export interface SessionChat {
   activity: string | null;
   usage: { inTok: number; outTok: number };
   loaded: boolean;
+  readOnly?: boolean;
+  runtimeSelection?: SessionMeta['runtimeSelection'];
 }
 
 export type Nav =
@@ -69,12 +76,27 @@ export type Nav =
   | 'skills'
   | 'schedule';
 export type Theme = 'light' | 'dark' | 'auto';
+export type SettingsSection = 'profile' | 'models' | 'general' | 'watch' | 'updates';
+export const LOCAL_AVATARS = ['✦', '🌱', '🐈', '📚', '🌊', '☕'] as const;
+export interface LocalProfile { name: string; avatar: string }
+const defaultLocalProfile: LocalProfile = { name: '', avatar: LOCAL_AVATARS[0] };
+function readLocalProfile(): LocalProfile {
+  try {
+    const value = JSON.parse(localStorage.getItem('pith-local-profile') ?? 'null');
+    if (typeof value?.name === 'string' && value.name.length <= 30
+      && LOCAL_AVATARS.some(avatar => avatar === value.avatar))
+      return { name: value.name.trim(), avatar: value.avatar };
+  } catch { /* Invalid or unavailable preferences use the local defaults. */ }
+  return { ...defaultLocalProfile };
+}
+
+
 
 let seq = 0;
 const nid = () => `i${++seq}`;
 
 let bootstrapInFlight: Promise<void> | null = null;
-let graphLoadedAt = 0;
+let bootstrapGeneration = -1;
 
 const emptyChat = (): SessionChat => ({
   items: [],
@@ -86,81 +108,110 @@ const emptyChat = (): SessionChat => ({
 
 interface PithStore {
   boot: BootstrapDTO | null;
+  onboardingDismissed: boolean;
   nav: Nav;
+  settingsSection: SettingsSection;
+  settingsReturnNav: Nav;
   theme: Theme;
+  localProfile: LocalProfile;
   lang: LangPref;
 
   collections: CollectionInfo[];
+  collectionsLoading: boolean;
+  collectionsError: string | null;
   collection: string | null;
   entries: EntrySummary[];
   /** 中栏文件夹浏览器：当前集合内的子目录路径（段数组），[] = 集合根。 */
   libraryPath: string[];
+  /** Explicit browse/search navigation resets transient folder filters, even at the same path. */
+  libraryBrowseRevision: number;
+  globalSearchOpen: boolean;
+  globalSearchTags: string[];
+  libraryLoading: boolean;
+  libraryError: string | null;
   entryId: string | null;
   entry: EntryDetail | null;
+  entrySourceAnchor?: EntryRefDTO['sourceAnchor'];
   /** `@`-mention 引用选择器的目录树（engine 下发）。null = 未加载 → 不弹选择器。 */
   mentionTree: MentionTreeDTO | null;
 
   sessions: SessionMeta[];
+  sessionsLoading: boolean;
+  sessionsError: string | null;
   activeSession: string | null;
   chat: Record<string, SessionChat>;
   /** Reader「在聊天中打开」预填的 composer 草稿。 */
   composerDraft: string | null;
 
   queue: QueueDigestDTO | null;
-  dash: DashboardDTO | null;
   settings: SettingsDTO | null;
+  settingsLoading: boolean;
+  settingsError: string | null;
   graph: GraphDTO | null;
+  graphLoading: boolean;
+  graphError: string | null;
   skills: SkillCardDTO[];
   skillsBusy: boolean;
+  skillsLoading: boolean;
+  skillsError: string | null;
   schedule: ScheduledTaskDTO[];
+  scheduleLoading: boolean;
+  scheduleError: string | null;
   notices: { id: string; level: string; text: string }[];
 
   /* actions */
   setTheme(t: Theme): void;
+  saveLocalProfile(profile: LocalProfile): void;
   setLang(l: LangPref): void;
   setNav(nav: Nav): void;
+  openSettings(section: SettingsSection): void;
+  closeSettings(): void;
   bootstrap(): Promise<void>;
-  refreshCollections(): Promise<void>;
+  skipOnboarding(): Promise<void>;
+  refreshCollections(background?: boolean): Promise<void>;
+  refreshEntries(background?: boolean): Promise<void>;
   refreshMentionTree(): Promise<void>;
   openCollection(id: string): Promise<void>;
+  openLibrarySearch(tags?: string[]): void;
   showCollectionMenu(id: string, language: string): Promise<void>;
   /** 进入当前集合内的一个子目录（中栏文件夹浏览器）。 */
   enterFolder(seg: string): void;
   /** 跳到面包屑的某一层（depth = 保留的段数，0 = 集合根）。 */
   goToPath(depth: number): void;
-  openEntry(id: string, collection?: string): Promise<void>;
+  openEntry(id: string, collection?: string, wikiPath?: string, sourceJobId?: string, sourceAnchor?: EntryRefDTO['sourceAnchor'], signal?: AbortSignal,
+    options?: { preserveBrowsePath?: boolean }): Promise<boolean>;
+  openOutput(path: string): Promise<boolean>;
   refreshSessions(): Promise<void>;
   newSession(): Promise<void>;
   selectSession(id: string): Promise<void>;
+  selectSessionRuntime(id: string): Promise<void>;
   renameSession(id: string, title: string): Promise<void>;
   deleteSession(id: string): Promise<void>;
-  setSessionReviewMode(id: string, on: boolean): Promise<void>;
   send(text: string, scope?: ScopeDTO): Promise<void>;
   abort(): void;
   answerApproval(approvalId: string, answer: 'yes' | 'no' | 'always'): void;
   resetSession(): Promise<void>;
   digestSession(collection?: string): Promise<void>;
   refreshQueue(): Promise<void>;
-  retryDead(): Promise<void>;
-  clearDead(): Promise<void>;
+  retryDead(ids?: string[]): Promise<QueueRetryResultDTO>;
+  ignoreTasks(ids: string[]): Promise<QueueIgnoreResultDTO>;
+  controlTask(id: string, action: 'pause' | 'resume' | 'retry' | 'confirmRetry' | 'markCompleted' | 'cancel' | 'generateWiki'): Promise<void>;
+  queueError: string | null;
   refreshDashboard(): Promise<void>;
   loadSettings(): Promise<void>;
   loadGraph(force?: boolean): Promise<void>;
   saveSettings(payload: SettingsSaveDTO): Promise<void>;
   getSoul(): Promise<SoulDTO>;
-  saveSoul(content: string): Promise<void>;
-  getReview(): Promise<SoulDTO>;
-  saveReview(content: string): Promise<void>;
+  saveSoul(content: string, expectedRevision: string): Promise<SoulDTO>;
   switchProvider(name: string): Promise<void>;
   setHydrationProvider(name: string): Promise<void>;
-  setReviewProvider(name: string): Promise<void>;
   loadSkills(): Promise<void>;
   installSkill(name: string): Promise<void>;
   removeSkill(name: string): Promise<void>;
   /** 跑 skill 的自测探针，结果直接返给调用组件（不入全局 state）。 */
   testSkill(name: string): Promise<SkillTestResultDTO>;
   setSkillEnv(key: string, value: string): Promise<void>;
-  loadSchedule(): Promise<void>;
+  loadSchedule(calendarMonth?: string): Promise<void>;
   createSchedule(payload: ScheduleSavePayload): Promise<void>;
   updateSchedule(id: string, payload: ScheduleSavePayload): Promise<void>;
   deleteSchedule(id: string): Promise<void>;
@@ -178,6 +229,29 @@ interface PithStore {
 }
 
 export const useStore = create<PithStore>((set, get) => {
+  let libraryNavigation = 0;
+  let libraryListRequest = 0;
+  let collectionsRequest = 0;
+  let collectionsActive: number | undefined;
+  let collectionsRefreshPending = false;
+  let libraryListActive: { request: number; collection: string } | undefined;
+  let libraryRefreshPending = false;
+  let sessionsRequest = 0;
+  let settingsRequest = 0;
+  let queueRequest = 0;
+  let skillsRequest = 0;
+  let scheduleRequest = 0;
+  let graphRequest = 0;
+  let graphLoadedAt = 0;
+  let graphRefreshTimer: ReturnType<typeof setTimeout> | undefined;
+  let scheduleMonth: string | undefined;
+  let runtimeGeneration = 0;
+  const sessionAccessVersions = new Map<string, number>();
+  const restrictedSessions = new Set<string>();
+  const sessionRequestCurrent = (id: string) => {
+    const generation = runtimeGeneration, access = sessionAccessVersions.get(id) ?? 0;
+    return () => generation === runtimeGeneration && access === (sessionAccessVersions.get(id) ?? 0) && !restrictedSessions.has(id);
+  };
   /** 不可变地更新某个会话的 chat 切片。 */
   const patchChat = (sessionId: string, fn: (c: SessionChat) => SessionChat) =>
     set((s) => ({ chat: { ...s.chat, [sessionId]: fn(s.chat[sessionId] ?? emptyChat()) } }));
@@ -188,34 +262,65 @@ export const useStore = create<PithStore>((set, get) => {
   return {
     boot: null,
     nav: 'chat',
+    settingsSection: 'profile',
+    settingsReturnNav: 'chat',
+    onboardingDismissed: localStorage.getItem('pith-onboarding-dismissed') === '1',
     theme: (localStorage.getItem('pith-theme') as Theme) || 'auto',
+    localProfile: readLocalProfile(),
     lang: storedLangPref(),
 
     collections: [],
+    collectionsLoading: false,
+    collectionsError: null,
     collection: null,
     entries: [],
     libraryPath: [],
+    libraryBrowseRevision: 0,
+    globalSearchOpen: false,
+    globalSearchTags: [],
+    libraryLoading: false,
+    libraryError: null,
     entryId: null,
     entry: null,
     mentionTree: null,
 
     sessions: [],
+    sessionsLoading: false,
+    sessionsError: null,
     activeSession: null,
     chat: {},
     composerDraft: null,
 
     queue: null,
-    dash: null,
+    queueError: null,
     settings: null,
+    settingsLoading: false,
+    settingsError: null,
     graph: null,
+    graphLoading: false,
+    graphError: null,
     skills: [],
     skillsBusy: false,
+    skillsLoading: false,
+    skillsError: null,
     schedule: [],
+    scheduleLoading: false,
+    scheduleError: null,
     notices: [],
 
     setTheme(t) {
       localStorage.setItem('pith-theme', t);
       set({ theme: t });
+    },
+
+    saveLocalProfile(profile) {
+      const name = profile.name.trim();
+      if (name.length > 30 || !LOCAL_AVATARS.some(avatar => avatar === profile.avatar))
+        throw new Error('Invalid local profile');
+      const localProfile = { name, avatar: profile.avatar };
+      // Commit before updating the view; storage failure must not look saved.
+      localStorage.setItem('pith-local-profile', JSON.stringify(localProfile));
+      set({ localProfile });
     },
 
     setLang(l) {
@@ -224,47 +329,121 @@ export const useStore = create<PithStore>((set, get) => {
       void i18n.changeLanguage(resolveLang(l));
     },
 
+    openSettings(settingsSection) { set({ settingsSection }); get().setNav('settings'); },
+    closeSettings() { get().setNav(get().settingsReturnNav); },
+
     setNav(nav) {
-      set({ nav });
-      if (nav === 'inbox') void get().refreshQueue();
+      if (nav === 'settings' && get().nav !== 'settings') set({ settingsReturnNav: get().nav });
+      if (nav === 'inbox') nav = 'dashboard';
+      libraryNavigation++;
+      libraryListRequest++;
+      set({ nav, libraryLoading: false });
       if (nav === 'dashboard') void get().refreshDashboard();
-      if (nav === 'settings') void get().loadSettings();
+      if (nav === 'settings') void get().loadSettings().catch(() => {});
       if (nav === 'graph') void get().loadGraph();
       if (nav === 'skills') void get().loadSkills();
       if (nav === 'schedule') void get().loadSchedule();
+      if (nav === 'chat' && get().boot?.ready && !get().boot?.needsOnboarding)
+        void get().bootstrap().catch((error: Error) => get().handleEvent({ kind: 'engine.notice', level: 'error', text: error.message }));
     },
 
     async bootstrap() {
-      // 闩锁：main.tsx 的主动调用与 engine.ready 事件可能并发触发，两次
-      // bootstrap 会各建一个空会话。复用同一个 in-flight promise。
-      if (bootstrapInFlight) return bootstrapInFlight;
+      // Share startup reads only within one Engine generation. A rebuild must
+      // not wait for old responses or let them restore obsolete configuration.
+      const generation = runtimeGeneration;
+      if (bootstrapInFlight && bootstrapGeneration === generation) return bootstrapInFlight;
+      bootstrapGeneration = generation;
       bootstrapInFlight = (async () => {
         try {
           const boot = await bridge.request<BootstrapDTO>({ kind: 'app.bootstrap' });
+          if (generation !== runtimeGeneration) return;
           set({ boot });
           await Promise.all([
             get().refreshCollections(),
             get().refreshSessions(),
             get().refreshQueue(),
           ]);
+          if (generation !== runtimeGeneration) return;
+          if (boot.recoveryCopy) return;
+          if (boot.needsOnboarding) {
+            if (get().onboardingDismissed && !get().collection && get().nav === 'chat') {
+              const collection = get().collections.find(item => !item.output) ?? get().collections[0];
+              if (collection) await get().openCollection(collection.id);
+              else get().setNav('library');
+            }
+            return;
+          }
+          // A configuration rebuild must not navigate away from settings or
+          // discard a reader. Restore/create chat only while chat is visible.
+          if (get().nav !== 'chat') return;
           // 默认进入聊天：没有会话则建一个
           if (get().sessions.length === 0 && !boot.needsOnboarding) {
             await get().newSession();
           } else if (get().sessions.length > 0 && !get().activeSession) {
             await get().selectSession(get().sessions[0].id);
+          } else {
+            const active = get().activeSession;
+            if (active && !get().chat[active]?.loaded && get().sessions.some(session => session.id === active)) {
+              await get().selectSession(active);
+            }
           }
+        } catch (error) {
+          if (generation === runtimeGeneration) throw error;
         } finally {
-          bootstrapInFlight = null;
+          if (bootstrapGeneration === generation) bootstrapInFlight = null;
         }
       })();
       return bootstrapInFlight;
     },
 
-    async refreshCollections() {
-      const collections = await bridge.request<CollectionInfo[]>({ kind: 'library.collections' });
-      set({ collections });
-      // 引用选择器的目录树随库刷新（fire-and-forget，别拖慢集合加载）。
-      void get().refreshMentionTree();
+    async refreshCollections(background = false) {
+      if (background && collectionsActive === collectionsRequest) {
+        collectionsRefreshPending = true; return;
+      }
+      const request = ++collectionsRequest;
+      collectionsActive = request; collectionsRefreshPending = false;
+      set({ ...(background ? {} : { collectionsLoading: true }), collectionsError: null });
+      try {
+        const collections = await bridge.request<CollectionInfo[]>({ kind: 'library.collections' });
+        if (request !== collectionsRequest) return;
+        set({ collections, collectionsLoading: false });
+        if (!get().boot?.recoveryCopy) void get().refreshMentionTree();
+      } catch {
+        if (request === collectionsRequest) set({ collectionsLoading: false, collectionsError: i18n.t('nav.collectionsFailed') });
+      } finally {
+        if (collectionsActive === request) {
+          collectionsActive = undefined;
+          const pending = collectionsRefreshPending; collectionsRefreshPending = false;
+          if (pending && request === collectionsRequest) void get().refreshCollections(true);
+        }
+      }
+    },
+
+    async refreshEntries(background = false) {
+      const collection = get().collection;
+      if (!collection || get().nav !== 'library') return;
+      if (background && libraryListActive?.request === libraryListRequest && libraryListActive.collection === collection) {
+        libraryRefreshPending = true; return;
+      }
+      // This response covers the whole collection. Folder/reader navigation
+      // must not discard it; collection switches and runtime resets invalidate it.
+      const request = ++libraryListRequest;
+      const active = { request, collection }; libraryListActive = active; libraryRefreshPending = false;
+      const current = () => request === libraryListRequest &&
+        get().collection === collection && get().nav === 'library';
+      set({ ...(background ? {} : { libraryLoading: true }), libraryError: null });
+      try {
+        const entries = await bridge.request<EntrySummary[]>({ kind: 'library.entries', collection });
+        if (current()) set({ entries, libraryLoading: false });
+      } catch {
+        if (current()) set({ libraryLoading: false, libraryError: i18n.t('nav.entriesFailed') });
+      } finally {
+        if (libraryListActive === active) {
+          libraryListActive = undefined;
+          const pending = libraryRefreshPending; libraryRefreshPending = false;
+          if (pending && current()) void get().refreshEntries(true);
+        }
+      }
     },
 
     async refreshMentionTree() {
@@ -277,43 +456,78 @@ export const useStore = create<PithStore>((set, get) => {
     },
 
     async openCollection(id) {
-      set({ collection: id, nav: 'library', libraryPath: [] });
-      const entries = await bridge.request<EntrySummary[]>({
-        kind: 'library.entries',
-        collection: id,
-      });
-      set({ entries });
-      if (entries.length > 0) await get().openEntry(entries[0].id, id);
-      else set({ entry: null, entryId: null });
+      libraryNavigation++;
+      set({ collection: id, nav: 'library', libraryPath: [], libraryBrowseRevision: get().libraryBrowseRevision + 1, entries: [], entry: null, entrySourceAnchor: undefined,
+        entryId: null, libraryLoading: true, libraryError: null });
+      await get().refreshEntries();
+    },
+
+    openLibrarySearch(tags = []) {
+      set({ globalSearchOpen: true, globalSearchTags: [...new Set(tags.filter(tag => tag.trim()))] });
     },
 
     enterFolder(seg) {
-      set((s) => ({ libraryPath: [...s.libraryPath, seg] }));
+      libraryNavigation++;
+      set((s) => ({ libraryPath: [...s.libraryPath, seg], libraryLoading: false }));
     },
 
     goToPath(depth) {
-      set((s) => ({ libraryPath: s.libraryPath.slice(0, depth) }));
+      libraryNavigation++;
+      set((s) => ({ libraryPath: s.libraryPath.slice(0, depth), libraryLoading: false }));
     },
 
-    async openEntry(id, collection) {
-      // 切到 Reader 视图并跳到该条目（聊天/图谱里点引用都能直达内容）
-      set({ entryId: id, nav: 'library' });
+    async openOutput(path) {
+      const version = ++libraryNavigation;
       try {
-        const entry = await bridge.request<EntryDetail>({ kind: 'library.entry', id, collection });
-        set({ entry, entryId: entry.id });
-        // 跨集合跳链接时同步中栏
-        if (entry.collection !== get().collection) {
-          set({ collection: entry.collection });
-          const entries = await bridge.request<EntrySummary[]>({
-            kind: 'library.entries',
-            collection: entry.collection,
-          });
-          set({ entries });
-        }
-      } catch (err) {
-        set((s) => ({
-          notices: [...s.notices, { id: nid(), level: 'warning', text: (err as Error).message }],
+        const entry = await bridge.request<EntrySummary>({ kind: 'library.resolveOutput', path });
+        if (version !== libraryNavigation) return false;
+        return get().openEntry(entry.id, entry.collection, entry.wikiPath);
+      } catch (error) {
+        if (version === libraryNavigation) set(s => ({ notices: [...s.notices, { id: nid(), level: 'warning', text: (error as Error).message }] }));
+        return false;
+      }
+    },
+
+    async openEntry(id, collection, wikiPath, sourceJobId, sourceAnchor, signal, options) {
+      if (signal?.aborted) return false;
+      const version = ++libraryNavigation;
+      const cancel = () => {
+        if (version !== libraryNavigation) return;
+        libraryNavigation++;
+        set({ libraryLoading: false });
+      };
+      signal?.addEventListener('abort', cancel, { once: true });
+      set({ libraryLoading: true, libraryError: null });
+      try {
+        const entry = await bridge.request<EntryDetail>(sourceJobId ? { kind: 'library.sourceDocument', jobId: sourceJobId } : { kind: 'library.entry', id, collection, wikiPath });
+        if (version !== libraryNavigation) return false;
+        const sameRow = (item: EntrySummary) => entry.sourceJobId ? item.sourceJobId === entry.sourceJobId
+          : entry.wikiPath ? !item.sourceJobId && item.wikiPath === entry.wikiPath
+          : !item.sourceJobId && !item.wikiPath && item.id === entry.id && item.collection === entry.collection;
+        const entries = entry.collection !== get().collection || sourceJobId && !entry.sourceJobId
+          ? await bridge.request<EntrySummary[]>({ kind: 'library.entries', collection: entry.collection })
+          : get().entries.some(sameRow)
+            ? get().entries.map(item => sameRow(item) ? entry : item)
+            : [entry, ...get().entries];
+        if (version !== libraryNavigation) return false;
+        const targetPath = browserPath(entry, collectionBrowseRoot(entries));
+        // Folder tag results may include descendants. Reading one keeps the
+        // active folder/filter, while search and cross-folder links locate it.
+        const preserveBrowsePath = options?.preserveBrowsePath && get().nav === 'library'
+          && entry.collection === get().collection
+          && get().libraryPath.every((segment, index) => targetPath[index] === segment);
+        if (entry.collection !== get().collection) ++libraryListRequest;
+        set({ entry, entrySourceAnchor: sourceAnchor ? { ...sourceAnchor } : undefined, entryId: entry.id, nav: 'library', collection: entry.collection, entries,
+          libraryPath: preserveBrowsePath ? get().libraryPath : targetPath,
+          libraryBrowseRevision: get().libraryBrowseRevision + (preserveBrowsePath ? 0 : 1), libraryLoading: false });
+        return true;
+      } catch (error) {
+        if (version === libraryNavigation) set((s) => ({ libraryLoading: false,
+          notices: [...s.notices, { id: nid(), level: 'warning', text: (error as Error).message }],
         }));
+        return false;
+      } finally {
+        signal?.removeEventListener('abort', cancel);
       }
     },
 
@@ -328,32 +542,58 @@ export const useStore = create<PithStore>((set, get) => {
     },
 
     async refreshSessions() {
-      const sessions = await bridge.request<SessionMeta[]>({ kind: 'session.list' });
-      set({ sessions });
+      const request = ++sessionsRequest, generation = runtimeGeneration;
+      set({ sessionsLoading: true, sessionsError: null });
+      try {
+        const sessions = await bridge.request<SessionMeta[]>({ kind: 'session.list' });
+        if (request === sessionsRequest && generation === runtimeGeneration) set({ sessions, sessionsLoading: false });
+      } catch (error) {
+        if (request === sessionsRequest && generation === runtimeGeneration)
+          set({ sessionsLoading: false, sessionsError: i18n.t('sessions.loadFailed') });
+        throw error;
+      }
     },
 
     async newSession() {
-      const meta = await bridge.request<SessionMeta>({ kind: 'session.create' });
+      const navigation = ++libraryNavigation, generation = runtimeGeneration;
+      const meta = await bridge.request<SessionMeta>({ kind: 'session.create' }).catch((error: Error) => {
+        set(s => ({ notices: [...s.notices, { id: nid(), level: 'error', text: error.message }] }));
+        return null;
+      });
+      if (!meta || generation !== runtimeGeneration) return;
+      ++sessionsRequest;
       set((s) => ({
-        sessions: [meta, ...s.sessions],
-        activeSession: meta.id,
-        nav: 'chat',
+        sessions: [meta, ...s.sessions], sessionsLoading: false,
+        ...(navigation === libraryNavigation ? { activeSession: meta.id, nav: 'chat' as const } : {}),
         chat: { ...s.chat, [meta.id]: { ...emptyChat(), loaded: true } },
       }));
     },
 
     async selectSession(id) {
+      ++libraryNavigation;
+      const generation = runtimeGeneration;
+      const accessVersion = sessionAccessVersions.get(id) ?? 0;
       set({ activeSession: id, nav: 'chat' });
       if (get().chat[id]?.loaded) return;
-      const { display } = await bridge.request<{ meta: SessionMeta; display: DisplayItem[] }>({
+      const before = get().chat[id];
+      const { display, meta, pendingApproval } = await bridge.request<SessionResumeDTO>({
         kind: 'session.resume',
         sessionId: id,
+      }).catch(error => {
+        if (generation !== runtimeGeneration || accessVersion !== (sessionAccessVersions.get(id) ?? 0)) throw error;
+        // Navigation has already switched to chat: keep the failure visible there,
+        // including when an output points to a session removed since discovery.
+        patchChat(id, c => ({ ...c, loaded: false, readOnly: true, busy: false,
+          items: [...c.items, { id: nid(), kind: 'note', text: `无法打开会话：${error instanceof Error ? error.message : String(error)}` }],
+        }));
+        throw error;
       });
+      if (generation !== runtimeGeneration || accessVersion !== (sessionAccessVersions.get(id) ?? 0)) return;
       const items: ChatItem[] = display.map((d) =>
         d.role === 'user'
           ? { id: nid(), kind: 'user', text: d.text }
           : d.role === 'assistant'
-            ? { id: nid(), kind: 'assistant', text: d.text, refs: d.refs, browsed: d.browsed }
+            ? { id: nid(), kind: 'assistant', text: d.text, runtime: d.runtime, refs: d.refs, browsed: d.browsed }
             : {
                 id: nid(),
                 kind: 'tool',
@@ -363,65 +603,83 @@ export const useStore = create<PithStore>((set, get) => {
                 preview: d.resultPreview,
               },
       );
-      patchChat(id, (c) => ({ ...c, items, loaded: true }));
+      for (const warning of meta.warnings ?? []) items.push({ id: nid(), kind: 'note', text: warning });
+      const changed = get().chat[id] !== before;
+      patchChat(id, c => {
+        const approvals = c.items.filter((item): item is Extract<ChatItem, { kind: 'approval' }> => item.kind === 'approval');
+        if (pendingApproval && !approvals.some(item => item.approvalId === pendingApproval.id)) {
+          approvals.push({ id: nid(), kind: 'approval', approvalId: pendingApproval.id,
+            approvalKind: pendingApproval.kind, path: pendingApproval.path, preview: pendingApproval.preview, decided: null });
+        }
+        return { ...c, items: [...items, ...approvals], loaded: true, readOnly: meta.readOnly,
+          runtimeSelection: meta.runtimeSelection, busy: changed ? c.busy : Boolean(meta.busy) };
+      });
     },
 
-    async renameSession(id, title) {
-      await bridge.request({ kind: 'session.rename', sessionId: id, title });
-      set((s) => ({
-        sessions: s.sessions.map((x) => (x.id === id ? { ...x, title } : x)),
-      }));
-    },
-
-    async setSessionReviewMode(id, on) {
-      // 切换审稿模式：engine 重建该会话 agent（保留对话历史），回写 meta。
-      // 失败要显式冒泡成通知——否则请求 reject 后开关静默不动，看起来"点不动"。
+    async selectSessionRuntime(id) {
+      const current = sessionRequestCurrent(id);
+      const selection = get().chat[id]?.runtimeSelection;
+      if (!selection?.available || get().chat[id]?.busy) return;
+      const generation = runtimeGeneration;
       try {
-        const meta = await bridge.request<SessionMeta>({
-          kind: 'session.setReviewMode',
-          sessionId: id,
-          reviewMode: on,
-        });
-        set((s) => ({
-          sessions: s.sessions.map((x) =>
-            x.id === id ? { ...x, reviewMode: meta.reviewMode } : x,
-          ),
-        }));
-      } catch (err) {
-        set((s) => ({
-          notices: [
-            ...s.notices,
-            {
-              id: nid(),
-              level: 'error',
-              text: i18n.t('chat.reviewToggleFailed', { error: (err as Error).message }),
-            },
-          ],
-        }));
+        const result = await bridge.request<SessionResumeDTO>({ kind: 'session.selectRuntime', sessionId: id,
+          runtimeId: selection.available.id, expectedRevision: selection.revision });
+        if (generation !== runtimeGeneration || !current()) return;
+        patchChat(id, c => ({ ...c, runtimeSelection: result.meta.runtimeSelection }));
+        set(s => ({ sessions: s.sessions.map(meta => meta.id === id ? result.meta : meta) }));
+      } catch (error) {
+        if (generation !== runtimeGeneration || !current()) return;
+        set(s => ({ notices: [...s.notices, { id: nid(), level: 'error', text: (error as Error).message }] }));
+        patchChat(id, c => ({ ...c, loaded: false }));
+        if (get().activeSession === id) await get().selectSession(id);
       }
     },
 
+    async renameSession(id, title) {
+      const current = sessionRequestCurrent(id);
+      const generation = runtimeGeneration;
+      const saved = await bridge.request<{ ok: boolean; title: string }>({ kind: 'session.rename', sessionId: id, title });
+      if (generation !== runtimeGeneration || !current()) return;
+      ++sessionsRequest;
+      set((s) => ({
+        sessions: s.sessions.map((x) => (x.id === id ? { ...x, title: saved.title } : x)), sessionsLoading: false,
+      }));
+    },
+
     async deleteSession(id) {
+      const generation = runtimeGeneration;
       await bridge.request({ kind: 'session.delete', sessionId: id });
+      if (generation !== runtimeGeneration) return;
+      ++sessionsRequest;
+      let next: string | null = null;
       set((s) => {
         const sessions = s.sessions.filter((x) => x.id !== id);
         const chat = { ...s.chat };
         delete chat[id];
+        if (s.activeSession === id && s.nav === 'chat') next = sessions[0]?.id ?? null;
         return {
-          sessions,
+          sessions, sessionsLoading: false,
           chat,
-          activeSession: s.activeSession === id ? (sessions[0]?.id ?? null) : s.activeSession,
+          activeSession: s.activeSession === id ? null : s.activeSession,
         };
       });
+      if (next) await get().selectSession(next).catch(() => {});
     },
 
     async send(text, scope) {
       const sessionId = get().activeSession;
-      if (!sessionId) return;
+      if (!sessionId || get().chat[sessionId]?.readOnly || get().chat[sessionId]?.runtimeSelection) return;
+      const current = sessionRequestCurrent(sessionId);
       pushItem(sessionId, { id: nid(), kind: 'user', text });
       patchChat(sessionId, (c) => ({ ...c, busy: true, activity: null }));
-      await bridge.request({ kind: 'session.send', sessionId, text, scope });
-      void get().refreshSessions();
+      try {
+        await bridge.request({ kind: 'session.send', sessionId, text, scope });
+        void get().refreshSessions().catch(() => {});
+      } catch (error) {
+        if (!current()) return;
+        patchChat(sessionId, c => ({ ...c, busy: false, loaded: false, activity: null,
+          items: [...c.items, { id: nid(), kind: 'error', text: (error as Error).message }] }));
+      }
     },
 
     abort() {
@@ -444,15 +702,18 @@ export const useStore = create<PithStore>((set, get) => {
 
     async resetSession() {
       const sessionId = get().activeSession;
-      if (!sessionId) return;
+      if (!sessionId || get().chat[sessionId]?.readOnly) return;
+      const current = sessionRequestCurrent(sessionId);
       await bridge.request({ kind: 'session.reset', sessionId });
+      if (!current()) return;
       patchChat(sessionId, () => ({ ...emptyChat(), loaded: true }));
       pushItem(sessionId, { id: nid(), kind: 'note', text: i18n.t('chat.noteReset') });
     },
 
     async digestSession(collection) {
       const sessionId = get().activeSession;
-      if (!sessionId) return;
+      if (!sessionId || get().chat[sessionId]?.readOnly) return;
+      const current = sessionRequestCurrent(sessionId);
       pushItem(sessionId, { id: nid(), kind: 'note', text: i18n.t('chat.noteDigesting') });
       try {
         const r = await bridge.request<{ id: string; collection: string; title: string }>({
@@ -460,6 +721,7 @@ export const useStore = create<PithStore>((set, get) => {
           sessionId,
           collection,
         });
+        if (!current()) return;
         pushItem(sessionId, {
           id: nid(),
           kind: 'note',
@@ -467,6 +729,7 @@ export const useStore = create<PithStore>((set, get) => {
         });
         void get().refreshCollections();
       } catch (err) {
+        if (!current()) return;
         pushItem(sessionId, {
           id: nid(),
           kind: 'error',
@@ -476,30 +739,49 @@ export const useStore = create<PithStore>((set, get) => {
     },
 
     async refreshQueue() {
+      const request = ++queueRequest;
       try {
         const queue = await bridge.request<QueueDigestDTO>({ kind: 'queue.digest' });
-        set({ queue });
-      } catch {
-        /* engine 未就绪 */
+        if (request === queueRequest) set({ queue, queueError: null });
+      } catch (error) {
+        if (request === queueRequest) set({ queueError: (error as Error).message });
       }
     },
 
-    async retryDead() {
-      await bridge.request({ kind: 'queue.retryDead' });
-      await get().refreshQueue();
+    async ignoreTasks(ids) {
+      ++queueRequest;
+      const generation = runtimeGeneration;
+      try { return await bridge.request<QueueIgnoreResultDTO>({ kind: 'queue.ignore', ids }); }
+      finally { if (generation === runtimeGeneration) await get().refreshQueue(); }
     },
 
-    async clearDead() {
-      await bridge.request({ kind: 'queue.clearDead' });
-      await get().refreshQueue();
+    async retryDead(ids) {
+      ++queueRequest;
+      const generation = runtimeGeneration;
+      try { return await bridge.request<QueueRetryResultDTO>({ kind: 'queue.retryDead', ...(ids ? { ids } : {}) }); }
+      finally { if (generation === runtimeGeneration) await get().refreshQueue(); }
     },
 
-    async loadSchedule() {
+    async controlTask(id, action) {
+      ++queueRequest;
+      const generation = runtimeGeneration;
+      try { await bridge.request<QueueDigestDTO>({ kind: 'queue.action', id, action }); }
+      finally {
+        // The action's snapshot may predate a worker update or another action.
+        // Read current state after acknowledgement; never replay the mutation.
+        if (generation === runtimeGeneration) await get().refreshQueue();
+      }
+    },
+
+    async loadSchedule(calendarMonth) {
+      if (calendarMonth !== undefined) scheduleMonth = calendarMonth;
+      const request = ++scheduleRequest;
+      set({ scheduleLoading: true, scheduleError: null });
       try {
-        const schedule = await bridge.request<ScheduledTaskDTO[]>({ kind: 'schedule.list' });
-        set({ schedule });
-      } catch {
-        /* engine 未就绪 */
+        const schedule = await bridge.request<ScheduledTaskDTO[]>({ kind: 'schedule.list', calendarMonth: scheduleMonth });
+        if (request === scheduleRequest) set({ schedule, scheduleLoading: false });
+      } catch (error) {
+        if (request === scheduleRequest) set({ scheduleLoading: false, scheduleError: (error as Error).message });
       }
     },
 
@@ -520,36 +802,48 @@ export const useStore = create<PithStore>((set, get) => {
 
     async runScheduleNow(id) {
       await bridge.request({ kind: 'schedule.runNow', id });
+      get().setNav('dashboard');
     },
 
     async refreshDashboard() {
-      try {
-        const dash = await bridge.request<DashboardDTO>({ kind: 'dashboard.data' });
-        set({ dash });
-      } catch {
-        /* ignore */
-      }
+      await get().refreshQueue();
+
     },
 
     async loadGraph(force = false) {
-      // 节流：水合推进时 queue.update 也会触发，5s 内不重复拉
-      const now = Date.now();
-      if (!force && get().graph && now - graphLoadedAt < 5000) return;
-      graphLoadedAt = now;
+      if (!force && (get().graphLoading || get().graph && !get().graphError && Date.now() - graphLoadedAt < 5000)) return;
+      clearTimeout(graphRefreshTimer); graphRefreshTimer = undefined;
+      const request = ++graphRequest;
+      set({ graphLoading: true, graphError: null });
       try {
         const graph = await bridge.request<GraphDTO>({ kind: 'library.graph' });
-        set({ graph });
+        if (request === graphRequest) {
+          graphLoadedAt = Date.now();
+          set({ graph, graphLoading: false });
+        }
       } catch {
-        /* engine 未就绪 */
+        if (request === graphRequest) {
+          graphLoadedAt = 0;
+          set({ graphLoading: false, graphError: i18n.t('graph.loadFailed') });
+        }
       }
     },
 
     async loadSettings() {
-      const settings = await bridge.request<SettingsDTO>({ kind: 'settings.get' });
-      set({ settings });
+      const request = ++settingsRequest;
+      set({ settingsLoading: true, settingsError: null });
+      try {
+        const settings = await bridge.request<SettingsDTO>({ kind: 'settings.get' });
+        if (request === settingsRequest) set({ settings, settingsLoading: false });
+      } catch (error) {
+        if (request === settingsRequest) set({ settingsLoading: false, settingsError: i18n.t('settings.loadFailed') });
+        throw error;
+      }
     },
 
     async saveSettings(payload) {
+      ++settingsRequest;
+      set({ settingsLoading: false });
       // 保存 = Engine 全量重建：busy 轮次被中断，落盘会话随 engine.ready 自动恢复
       await bridge.request({ kind: 'settings.save', payload });
       await get().loadSettings();
@@ -559,21 +853,13 @@ export const useStore = create<PithStore>((set, get) => {
       return bridge.request<SoulDTO>({ kind: 'settings.getSoul' });
     },
 
-    async saveSoul(content) {
+    async saveSoul(content, expectedRevision) {
       // 保存 SOUL = Engine 全量重建（soul 烘焙在 system prompt 里）：同 saveSettings 语义
-      await bridge.request({ kind: 'settings.saveSoul', content });
-    },
-
-    async getReview() {
-      return bridge.request<SoulDTO>({ kind: 'settings.getReview' });
-    },
-
-    async saveReview(content) {
-      // 保存 REVIEW = Engine 全量重建（rubric 在 Agent 构造时读入）
-      await bridge.request({ kind: 'settings.saveReview', content });
+      return bridge.request<SoulDTO>({ kind: 'settings.saveSoul', content, expectedRevision });
     },
 
     async switchProvider(name) {
+      ++settingsRequest;
       // 即时切聊天 provider：改 activeProvider + Engine 全量重建（engine.ready 后刷新 boot）。
       // 失败要显式冒泡成通知——否则请求 reject 后 select 会静默弹回原值，看起来"切不动"。
       try {
@@ -588,6 +874,7 @@ export const useStore = create<PithStore>((set, get) => {
     },
 
     async setHydrationProvider(name) {
+      ++settingsRequest;
       // 即时切水合 provider（设置「水合模型」选择器）：写 hydrationProvider + Engine 全量重建。
       try {
         await bridge.request({ kind: 'settings.setHydrationProvider', name });
@@ -600,17 +887,13 @@ export const useStore = create<PithStore>((set, get) => {
       }
     },
 
-    async setReviewProvider(name) {
-      // 即时切审稿 provider（设置「审稿模型」选择器）：写 reviewProvider + Engine 全量重建。
-      try {
-        await bridge.request({ kind: 'settings.setReviewProvider', name });
-      } catch (err) {
-        set((s) => ({
-          notices: [...s.notices, { id: nid(), level: 'error', text: `切换审稿 provider 失败：${(err as Error).message}` }],
-        }));
-      } finally {
-        await get().loadSettings();
-      }
+    async skipOnboarding() {
+      // A display preference only: do not invent model readiness or write config.
+      try { localStorage.setItem('pith-onboarding-dismissed', '1'); } catch { /* Still allow browsing this window. */ }
+      set({ onboardingDismissed: true });
+      const collection = get().collections.find(item => !item.output) ?? get().collections[0];
+      if (collection) await get().openCollection(collection.id);
+      else get().setNav('library');
     },
 
     async saveOnboarding(p) {
@@ -619,30 +902,44 @@ export const useStore = create<PithStore>((set, get) => {
     },
 
     async loadSkills() {
+      const request = ++skillsRequest;
+      set({ skillsLoading: true });
       try {
         const dto = await bridge.request<SkillsDTO>({ kind: 'skills.list' });
-        set({ skills: dto.skills });
+        if (request === skillsRequest) set({ skills: dto.skills, skillsError: null });
       } catch {
-        /* engine 未就绪 */
+        if (request === skillsRequest) set({ skillsError: i18n.t('skills.loadFailed') });
+      } finally {
+        if (request === skillsRequest) set({ skillsLoading: false });
       }
     },
 
     async installSkill(name) {
       // 安装 = Engine 全量重建（同 settings.save）：当前会话被中断、随 engine.ready 自动恢复
-      set({ skillsBusy: true });
+      if (get().skillsBusy) return;
+      ++skillsRequest;
+      set({ skillsBusy: true, skillsLoading: false, skillsError: null });
       try {
         await bridge.request({ kind: 'skills.install', name });
         await get().loadSkills();
+      } catch {
+        ++skillsRequest;
+        set({ skillsLoading: false, skillsError: i18n.t('skills.actionFailed') });
       } finally {
         set({ skillsBusy: false });
       }
     },
 
     async removeSkill(name) {
-      set({ skillsBusy: true });
+      if (get().skillsBusy) return;
+      ++skillsRequest;
+      set({ skillsBusy: true, skillsLoading: false, skillsError: null });
       try {
         await bridge.request({ kind: 'skills.remove', name });
         await get().loadSkills();
+      } catch {
+        ++skillsRequest;
+        set({ skillsLoading: false, skillsError: i18n.t('skills.actionFailed') });
       } finally {
         set({ skillsBusy: false });
       }
@@ -664,7 +961,7 @@ export const useStore = create<PithStore>((set, get) => {
     },
 
     openInChat(entry) {
-      set({ nav: 'chat', composerDraft: `@${entry.id} ` });
+      set({ nav: 'chat', composerDraft: `${documentMention(entry)} ` });
       const { sessions } = get();
       if (get().activeSession === null && sessions.length > 0)
         void get().selectSession(sessions[0].id);
@@ -680,30 +977,104 @@ export const useStore = create<PithStore>((set, get) => {
     },
 
     handleEvent(evt) {
+      if ('sessionId' in evt && restrictedSessions.has(evt.sessionId) &&
+          ['session.thinking', 'session.assistantText', 'session.toolRound', 'session.artifact',
+            'session.refs', 'session.approvalRequest', 'session.turnDone'].includes(evt.kind)) return;
       // 重拉侧边栏 Collections + 图谱 + 当前打开的 collection 条目列表。
       // 后台写入 wiki（队列水合、定时任务产物）后调用，让新文件即时可见。
-      const reloadLibraryView = () => {
-        void get().refreshCollections();
-        if (get().graph) void get().loadGraph();
-        const col = get().collection;
-        if (col && get().nav === 'library') {
-          void bridge
-            .request<EntrySummary[]>({ kind: 'library.entries', collection: col })
-            .then((entries) => set({ entries }))
-            .catch(() => {});
+      const reloadLibraryView = (background = false) => {
+        void get().refreshCollections(background);
+        if (get().graph || get().nav === 'graph') {
+          // Batch queue events, but keep a trailing refresh: a cached graph must
+          // not permanently miss the final write in a burst.
+          graphLoadedAt = 0;
+          if (!graphRefreshTimer) graphRefreshTimer = setTimeout(() => {
+            graphRefreshTimer = undefined;
+            void get().loadGraph(true);
+          }, 250);
         }
+        if (get().nav === 'library') void get().refreshEntries(background);
       };
       switch (evt.kind) {
-        case 'engine.ready':
-          void get().bootstrap();
-          return;
-        case 'queue.update': {
-          // 后台水合推进 → 侧边栏 Collections / 当前条目列表跟着长
-          const prevDone = get().queue?.counts.completed ?? -1;
-          set({ queue: evt.digest });
-          if (evt.digest.counts.completed !== prevDone) reloadLibraryView();
+        case 'session.accessChanged': {
+          sessionAccessVersions.set(evt.sessionId, (sessionAccessVersions.get(evt.sessionId) ?? 0) + 1);
+          ++sessionsRequest;
+          if (evt.warning) restrictedSessions.add(evt.sessionId); else restrictedSessions.delete(evt.sessionId);
+          patchChat(evt.sessionId, () => ({ ...emptyChat(), loaded: Boolean(evt.warning), readOnly: Boolean(evt.warning),
+            items: evt.warning ? [{ id: nid(), kind: 'note', text: evt.warning }] : [] }));
+          if (evt.warning) set(s => ({ sessionsLoading: false, sessions: s.sessions.map(meta => meta.id === evt.sessionId
+            ? { id: meta.id, title: '受限会话', createdAt: meta.createdAt, updatedAt: meta.updatedAt,
+              model: meta.model, msgCount: 0, readOnly: true, warnings: [evt.warning!] } : meta) }));
+          else {
+            void get().refreshSessions().catch(() => {});
+            if (get().activeSession === evt.sessionId) void get().selectSession(evt.sessionId).catch(() => {});
+          }
           return;
         }
+        case 'library.changed':
+          reloadLibraryView();
+          return;
+        case 'engine.ready':
+          ++libraryNavigation; ++libraryListRequest; ++collectionsRequest;
+          if (get().nav === 'library') void get().refreshEntries();
+          ++graphRequest; graphLoadedAt = 0;
+          clearTimeout(graphRefreshTimer); graphRefreshTimer = undefined;
+          set({ graphLoading: false });
+          if (get().nav === 'graph') void get().loadGraph(true);
+          ++runtimeGeneration;
+          ++queueRequest;
+          ++skillsRequest;
+          if (get().nav === 'skills') void get().loadSkills();
+          set(s => ({ chat: Object.fromEntries(Object.entries(s.chat).map(([id, chat]) => [id, { ...chat, loaded: false }])) }));
+          if (get().nav === 'settings') void get().loadSettings().catch(() => {});
+          void get().bootstrap().catch((error: Error) => get().handleEvent({ kind: 'engine.notice', level: 'error', text: error.message }));
+          return;
+        case 'engine.disconnected':
+          sessionAccessVersions.clear(); restrictedSessions.clear();
+          ++libraryNavigation; ++libraryListRequest; ++collectionsRequest;
+          ++graphRequest; graphLoadedAt = 0;
+          clearTimeout(graphRefreshTimer); graphRefreshTimer = undefined;
+          ++runtimeGeneration;
+          ++settingsRequest;
+          ++queueRequest;
+          ++skillsRequest;
+          set((s) => ({
+            collectionsLoading: false, collectionsError: i18n.t('nav.collectionsFailed'),
+            libraryLoading: false, libraryError: s.nav === 'library' ? i18n.t('nav.entriesFailed') : s.libraryError,
+            graphLoading: false, graphError: i18n.t('graph.loadFailed'),
+            skillsLoading: false, skillsError: i18n.t('skills.loadFailed'),
+            settingsLoading: false, settingsError: i18n.t('settings.loadFailed'),
+            queueError: evt.reason,
+            chat: Object.fromEntries(Object.entries(s.chat).map(([id, chat]) => [id, {
+              ...chat, busy: false, activity: null, loaded: false,
+              items: chat.items.map(item => item.kind === 'approval' && !item.decided
+                ? { id: item.id, kind: 'note' as const, text: `${evt.reason} · ${item.path}` } : item),
+            }])),
+            sessions: s.sessions.map(session => ({ ...session, busy: false, pendingApprovalId: undefined })),
+            sessionsLoading: false, sessionsError: i18n.t('sessions.loadFailed'),
+            notices: [...s.notices, { id: nid(), level: 'warning', text: evt.reason }],
+          }));
+          return;
+        case 'queue.update': {
+          // Admitted/failed sources are visible before a Wiki completes too.
+          ++queueRequest;
+          set({ queue: evt.digest, queueError: null });
+          reloadLibraryView(true);
+          const current = get().entry;
+          const version = libraryNavigation;
+          if (current?.sourceJobId && get().nav === 'library') {
+            void bridge.request<EntryDetail>({ kind: 'library.sourceDocument', jobId: current.sourceJobId })
+              .then(entry => {
+                if (version === libraryNavigation && get().entry === current && get().nav === 'library') set({ entry, entryId: entry.id });
+              }).catch(() => {});
+          }
+          return;
+        }
+        case 'app.showDashboard':
+          get().setNav('dashboard'); return;
+        case 'tasks.completed':
+          set(s => ({ notices: [...s.notices, { id: nid(), level: 'info', text: i18n.t('taskNotifications.completed', { count: evt.count }) }] }));
+          return;
         case 'schedule.update':
           // tick 触发 / run 完成 / CRUD → 若正在看 Schedule 视图就重拉。
           // run 完成可能已写入 wiki（如定时日报写 output），故顺带刷新 library 视图，
@@ -712,6 +1083,7 @@ export const useStore = create<PithStore>((set, get) => {
           reloadLibraryView();
           return;
         case 'engine.notice':
+          if (get().notices.some(notice => notice.level === evt.level && notice.text === evt.text)) return;
           set((s) => ({
             notices: [...s.notices, { id: nid(), level: evt.level, text: evt.text }],
           }));
@@ -721,7 +1093,7 @@ export const useStore = create<PithStore>((set, get) => {
           return;
         case 'session.assistantText':
           if (evt.final) {
-            pushItem(evt.sessionId, { id: nid(), kind: 'assistant', text: evt.text });
+            pushItem(evt.sessionId, { id: nid(), kind: 'assistant', text: evt.text, runtime: evt.runtime });
             patchChat(evt.sessionId, (c) => ({ ...c, activity: null }));
           } else {
             patchChat(evt.sessionId, (c) => ({ ...c, activity: evt.text.slice(0, 120) }));
@@ -791,8 +1163,8 @@ export const useStore = create<PithStore>((set, get) => {
               text: i18n.t('chat.noteCancelled'),
             });
           }
-          void get().refreshSessions();
-          void get().refreshCollections();
+          void get().refreshSessions().catch(() => {});
+          reloadLibraryView();
           return;
         case 'session.approvalRequest':
           pushItem(evt.sessionId, {
@@ -804,7 +1176,7 @@ export const useStore = create<PithStore>((set, get) => {
             preview: evt.preview,
             decided: null,
           });
-          void get().refreshSessions();
+          void get().refreshSessions().catch(() => {});
           return;
         case 'session.approvalSettled':
           patchChat(evt.sessionId, (c) => ({
@@ -815,41 +1187,9 @@ export const useStore = create<PithStore>((set, get) => {
                 : it,
             ),
           }));
-          void get().refreshSessions();
+          void get().refreshSessions().catch(() => {});
           return;
       }
     },
   };
 });
-
-/**
- * composer 文本里的 @-mention → ScopeDTO。
- * token 形态（由选择器产出，也兼容手打）：
- *   - `@集合/`            → 整个集合（collections）
- *   - `@集合/子目录/…/`   → 子文件夹前缀（folders，subpath = 首段之后的路径）
- *   - `@条目id`（无斜杠） → 钉死条目（entryIds）
- * 尾斜杠但首段不是已知集合 → 忽略。
- */
-export function parseScopeFromText(
-  text: string,
-  collections: CollectionInfo[],
-): ScopeDTO | undefined {
-  const tokens = [...text.matchAll(/@([\p{L}\p{N}_/-]+)/gu)].map((m) => m[1]);
-  if (tokens.length === 0) return undefined;
-  const colSet = new Set(collections.map((c) => c.id));
-  const scope: ScopeDTO = { collections: [], folders: [], entryIds: [] };
-  for (const t of tokens) {
-    if (t.endsWith('/')) {
-      const segs = t.replace(/\/+$/, '').split('/').filter(Boolean);
-      const [collection, ...rest] = segs;
-      if (!collection || !colSet.has(collection)) continue; // 首段非已知集合 → 忽略
-      if (rest.length === 0) scope.collections.push(collection);
-      else scope.folders.push({ collection, subpath: rest.join('/') });
-    } else {
-      scope.entryIds.push(t); // 无斜杠 → 条目候选
-    }
-  }
-  return scope.collections.length || scope.folders.length || scope.entryIds.length
-    ? scope
-    : undefined;
-}

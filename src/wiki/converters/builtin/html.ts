@@ -15,16 +15,20 @@ import type { Converter } from '../types.js';
  */
 export const htmlTurndownConverter: Converter = {
   name: 'html-turndown',
-  version: '1',
+  version: '2',
   priority: 0,
   extensions: ['.html', '.htm'],
-  async convert({ bytes }) {
+  async convert({ bytes }, { signal }) {
+    signal?.throwIfAborted();
     const html = bytes.toString('utf8');
     const td = new TurndownService({
       headingStyle: 'atx',
       bulletListMarker: '*',
       codeBlockStyle: 'fenced',
     });
+    // A document title or stylesheet is not evidence of an extracted body.
+    // The parser can flatten <head>, so remove its text-bearing children too.
+    td.remove(['head', 'title', 'script', 'style']);
     return { content: td.turndown(html) };
   },
 };

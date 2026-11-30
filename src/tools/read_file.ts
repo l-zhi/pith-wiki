@@ -18,6 +18,7 @@ export const readFileTool: ToolDef<typeof params> = {
       maxPayloadBytes: ctx.config.maxToolPayloadBytes,
       readOnly: ctx.config.readOnly,
       additionalReadPaths: ctx.config.additionalReadPaths,
+      assertReadPath: file => ctx.library.assertReadablePath(file),
     });
     if (!fs.existsSync(safe)) {
       return { ok: false, error: `File does not exist: ${inputPath}` };

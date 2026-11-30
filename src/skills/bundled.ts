@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import matter from 'gray-matter';
+import { parseFrontmatter } from '../frontmatter.js';
 
 /**
  * 内置（捆绑）skill：随 npm 包分发的一批可选 skill，放在包根的 `bundled-skills/`。
@@ -65,7 +65,7 @@ export function listBundledSkills(baseDir: string = BUNDLED_SKILLS_DIR): Bundled
     const file = path.join(dir, SKILL_FILE);
     if (!fs.existsSync(file)) continue;
     try {
-      const fm = matter(fs.readFileSync(file, 'utf8')).data as Record<string, unknown>;
+      const fm = parseFrontmatter(fs.readFileSync(file, 'utf8')).data as Record<string, unknown>;
       const name = typeof fm.name === 'string' ? fm.name : e.name;
       const description = typeof fm.description === 'string' ? fm.description : '';
       out.push({ name, description, dir });

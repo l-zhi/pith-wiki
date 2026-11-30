@@ -12,7 +12,6 @@ import {
   MessageCircle,
   Plus,
   Quote,
-  ShieldCheck,
   Sparkles,
   Square,
 } from 'lucide-react';
@@ -30,6 +29,8 @@ import {
   type MentionEdit,
   type MentionLevelItem,
 } from '../mentions';
+import { groupTranscript } from '../chatProcess';
+import { ChatProcess } from '../components/ChatProcess';
 import type { EntryRefDTO } from '../../../shared/protocol';
 
 /**
@@ -41,10 +42,8 @@ export function ChatPane() {
   const activeSession = useStore((s) => s.activeSession);
   const chat = useStore((s) => (activeSession ? s.chat[activeSession] : undefined));
   const newSession = useStore((s) => s.newSession);
-  const reviewOn = useStore(
-    (s) => s.sessions.find((x) => x.id === s.activeSession)?.reviewMode ?? false,
-  );
-  const setSessionReviewMode = useStore((s) => s.setSessionReviewMode);
+  const selectRuntime = useStore((s) => s.selectSessionRuntime);
+  const [selectingRuntime, setSelectingRuntime] = React.useState(false);
 
   const { t } = useTranslation();
   const scrollRef = React.useRef<HTMLDivElement>(null);
@@ -85,29 +84,6 @@ export function ChatPane() {
         </span>
         <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 12 }}>
           <TokenMeter inTokens={chat?.usage.inTok ?? 0} outTokens={chat?.usage.outTok ?? 0} />
-          <button
-            type="button"
-            title={reviewOn ? t('chat.reviewOn') : t('chat.reviewOff')}
-            disabled={!activeSession || chat?.busy}
-            onClick={() => activeSession && void setSessionReviewMode(activeSession, !reviewOn)}
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 5,
-              padding: '4px 9px',
-              borderRadius: 'var(--radius-pill)',
-              cursor: activeSession && !chat?.busy ? 'pointer' : 'default',
-              border: `0.5px solid ${reviewOn ? 'var(--accent)' : 'var(--separator)'}`,
-              background: reviewOn ? 'var(--accent-soft)' : 'transparent',
-              color: reviewOn ? 'var(--accent)' : 'var(--text-tertiary)',
-              fontSize: 'var(--text-caption)',
-              fontWeight: 'var(--weight-semibold)',
-              opacity: !activeSession || chat?.busy ? 0.5 : 1,
-            }}
-          >
-            <ShieldCheck size={14} />
-            {t('chat.review')}
-          </button>
           <IconButton title={t('chat.newChat')} onClick={() => void newSession()}>
             <Plus size={17} />
           </IconButton>
@@ -128,7 +104,9 @@ export function ChatPane() {
           {!chat || chat.items.length === 0 ? (
             <EmptyHero />
           ) : (
-            chat.items.map((it) => <Item key={it.id} item={it} />)
+            groupTranscript(chat.items).map(block => block.kind === 'process'
+              ? <ChatProcess key={block.id} items={block.items}/>
+              : <Item key={block.id} item={block.item}/>)
           )}
           {chat?.busy && (
             <div
@@ -141,12 +119,23 @@ export function ChatPane() {
               }}
             >
               <Spinner size={13} />
-              <span>{chat.activity ?? t('chat.thinking')}</span>
+              <span>{t('chat.thinking')}</span>
             </div>
           )}
         </div>
       </div>
 
+      {chat?.runtimeSelection && !chat.readOnly && <div role="status" style={{ padding: '12px 24px', fontSize: 'var(--text-subhead)' }}>
+        <p style={{ margin: '0 0 8px', color: 'var(--text-secondary)' }}>{t('chat.continueApiHint')}</p>
+        <div style={{ display: 'flex', gap: 8 }}>
+          {chat.runtimeSelection.available && <Button disabled={selectingRuntime || chat.busy} onClick={async () => {
+            if (!activeSession) return;
+            setSelectingRuntime(true);
+            try { await selectRuntime(activeSession); } finally { setSelectingRuntime(false); }
+          }}>{t('chat.continueApi', { provider: chat.runtimeSelection.available.provider, model: chat.runtimeSelection.available.model })}</Button>}
+          <Button variant="ghost" onClick={() => useStore.getState().openSettings('models')}>{t('chat.otherApi')}</Button>
+        </div>
+      </div>}
       <Composer />
     </div>
   );
@@ -176,6 +165,7 @@ function EmptyHero() {
 
 function Item({ item }: { item: ChatItem }) {
   const answerApproval = useStore((s) => s.answerApproval);
+  const { t } = useTranslation();
 
   switch (item.kind) {
     case 'user':
@@ -220,7 +210,7 @@ function Item({ item }: { item: ChatItem }) {
             <Sparkles size={15} />
           </div>
           <div style={{ flex: 1, minWidth: 0 }}>
-            <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, marginBottom: 3 }}>
+            <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, marginBottom: 3, minWidth: 0 }}>
               <span
                 style={{
                   fontSize: 'var(--text-subhead)',
@@ -230,6 +220,12 @@ function Item({ item }: { item: ChatItem }) {
               >
                 pith
               </span>
+              {item.runtime && <span
+                title={t('chat.responseModel', { provider: item.runtime.provider, model: item.runtime.model })}
+                aria-label={t('chat.responseModel', { provider: item.runtime.provider, model: item.runtime.model })}
+                style={{ fontSize: 'var(--text-caption)', color: 'var(--text-secondary)',
+                  minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+              >{item.runtime.model}</span>}
             </div>
             <div className="pith-md">
               <ReactMarkdown
@@ -249,12 +245,13 @@ function Item({ item }: { item: ChatItem }) {
       );
 
     case 'tool':
-      return <ToolRow item={item} />;
+      return <ChatProcess items={[item]}/>;
 
     case 'approval':
       return (
         <div className="pith-fade-up" style={{ marginLeft: 40 }}>
           <ToolApprovalCard
+            kind={item.approvalKind}
             path={item.path}
             preview={item.preview}
             decided={item.decided}
@@ -373,9 +370,10 @@ function CodeOrPath({
   return <code {...rest}>{children}</code>;
 }
 
-/** 文件产物卡片：agent 写出的文件（HTML/报告等），一键用系统应用打开或在 Finder 定位。 */
+/** Output cards open the safe in-app reader; Finder remains a separate explicit action. */
 function ArtifactCard({ path, name }: { path: string; name: string }) {
   const { t } = useTranslation();
+  const openOutput = useStore(s => s.openOutput);
   return (
     <div
       className="pith-fade-up"
@@ -419,7 +417,7 @@ function ArtifactCard({ path, name }: { path: string; name: string }) {
           {path}
         </div>
       </div>
-      <Button size="sm" variant="secondary" onClick={() => void window.pith.openSource(path)}>
+      <Button size="sm" variant="secondary" onClick={() => void openOutput(path)}>
         <ExternalLink size={13} /> {t('chat.artifactOpen')}
       </Button>
       <IconButton
@@ -447,7 +445,6 @@ function classifyChatError(raw: string): 'Auth' | 'Network' | 'Timeout' | 'Rate'
 /** 会话出错气泡：识别得出的错误显示人话 + 「打开设置」入口，原始报错收进可展开详情。 */
 function ErrorItem({ text }: { text: string }) {
   const { t } = useTranslation();
-  const setNav = useStore((s) => s.setNav);
   const cls = classifyChatError(text);
   const friendly = cls ? t(`error.chat${cls}`) : null;
   const showSettings = cls === 'Auth' || cls === 'Network';
@@ -482,7 +479,7 @@ function ErrorItem({ text }: { text: string }) {
         {showSettings && (
           <button
             type="button"
-            onClick={() => setNav('settings')}
+            onClick={() => useStore.getState().openSettings('models')}
             style={{
               marginTop: 6,
               border: 'none',
@@ -576,11 +573,11 @@ function ReferencesBlock({ refs, kind }: { refs: EntryRefDTO[]; kind: 'cited' | 
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 8, flexWrap: 'wrap' }}>
           {refs.map((r) => (
             <button
-              key={r.id}
+              key={`${r.sourceJobId ? `source:${r.sourceJobId}` : r.wikiPath ?? r.id}:${r.sourceAnchor ? `${r.sourceAnchor.revision}:${r.sourceAnchor.start}:${r.sourceAnchor.end}` : ''}`}
               type="button"
               className="pith-cite"
-              onClick={() => void openEntry(r.id, r.collection)}
-              title={r.collection ? `${r.collection} / ${r.title}` : r.title}
+              onClick={() => void openEntry(r.id, r.collection, r.wikiPath, r.sourceJobId, r.sourceAnchor)}
+              title={r.sourceAnchor ? `${r.title} · ${r.sourceAnchor.quote}` : r.collection ? `${r.collection} / ${r.title}` : r.title}
               style={accent ? undefined : { color: 'var(--text-tertiary)', fontWeight: 500 }}
             >
               <FileText
@@ -588,7 +585,7 @@ function ReferencesBlock({ refs, kind }: { refs: EntryRefDTO[]; kind: 'cited' | 
                 style={{ color: accent ? 'var(--accent)' : 'var(--text-quaternary)', flex: 'none' }}
               />
               <span style={{ maxWidth: 220, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                {r.title}
+                {r.title}{r.sourceAnchor ? r.sourceAnchor.page ? ` · PDF 第 ${r.sourceAnchor.page} 页` : ' · 原文片段' : ''}
               </span>
             </button>
           ))}
@@ -656,66 +653,6 @@ function MessageActions({ text }: { text: string }) {
         <BookmarkPlus size={13} />
         {t('chat.digestButton')}
       </button>
-    </div>
-  );
-}
-
-/** 工具过程行（设计稿 ChatBubble role=process），点击展开结果预览。 */
-function ToolRow({ item }: { item: Extract<ChatItem, { kind: 'tool' }> }) {
-  const { t } = useTranslation();
-  const [open, setOpen] = React.useState(false);
-  return (
-    <div style={{ marginLeft: 40 }}>
-      <button
-        type="button"
-        onClick={() => setOpen(!open)}
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          gap: 8,
-          padding: '2px 0',
-          border: 'none',
-          background: 'transparent',
-          cursor: 'pointer',
-          color: 'var(--text-tertiary)',
-          fontSize: 'var(--text-subhead)',
-        }}
-      >
-        <ChevronRight
-          size={13}
-          style={{
-            opacity: 0.6,
-            transform: open ? 'rotate(90deg)' : 'none',
-            transition: 'transform var(--dur-fast)',
-          }}
-        />
-        <span style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-footnote)' }}>
-          <span style={{ color: item.ok === false ? 'var(--status-dead)' : 'var(--status-done)' }}>
-            {item.ok === false ? '✗' : '●'}
-          </span>{' '}
-          {item.name}
-          <span style={{ opacity: 0.7 }}>({item.argsPreview})</span>
-        </span>
-      </button>
-      {open && (
-        <pre
-          style={{
-            margin: '6px 0 0 21px',
-            padding: '10px 12px',
-            font: 'var(--font-code)',
-            color: 'var(--text-secondary)',
-            background: 'var(--surface-sunken)',
-            borderRadius: 'var(--radius-md)',
-            boxShadow: 'var(--ring-card)',
-            maxHeight: 200,
-            overflow: 'auto',
-            whiteSpace: 'pre-wrap',
-            wordBreak: 'break-word',
-          }}
-        >
-          {item.preview || t('chat.emptyResult')}
-        </pre>
-      )}
     </div>
   );
 }
@@ -819,7 +756,7 @@ function Composer() {
     if (row.kind === 'all') applyEdit(confirmSelfValue(text, cursor, mentionInput.pathSegs));
     else if (row.kind === 'dir')
       applyEdit(descendValue(text, cursor, mentionInput.pathSegs, row.segment));
-    else applyEdit(confirmEntryValue(text, cursor, row.segment));
+    else applyEdit(confirmEntryValue(text, cursor, row.segment, row));
   };
 
   // textarea 值 / 光标变更的统一入口：同步 text + cursor，并重新开启 mention 弹层。
@@ -832,7 +769,12 @@ function Composer() {
 
   const submit = () => {
     const t = text.trim();
-    if (!t || !activeSession) return;
+    if (!t || !boot?.ready || !activeSession || chat?.readOnly || chat?.runtimeSelection) return;
+    let scope;
+    try { scope = parseScopeFromText(t, collections); } catch (error) {
+      useStore.getState().handleEvent({ kind: 'engine.notice', level: 'error', text: (error as Error).message });
+      return;
+    }
     setText('');
     if (t === '/reset') {
       void resetSession();
@@ -843,7 +785,7 @@ function Composer() {
       void digestSession(col);
       return;
     }
-    void send(t, parseScopeFromText(t, collections));
+    void send(t, scope);
   };
 
   const onKeyDown = (e: React.KeyboardEvent) => {
@@ -976,7 +918,7 @@ function Composer() {
             )}
             {rows.map((row, i) => {
               const active = i === mSel;
-              const key = row.kind === 'all' ? 'all' : `${row.kind}:${row.segment}`;
+              const key = row.kind === 'all' ? 'all' : `${row.kind}:${row.kind === 'entry' ? row.wikiPath ?? row.sourceJobId ?? row.segment : row.segment}`;
               // 主文案 + 右侧灰字（全选：范围目标；目录：条数；条目：所属集合）。
               const label =
                 row.kind === 'all'
@@ -991,7 +933,7 @@ function Composer() {
                     : `${row.pathSegs.join('/')}/`
                   : row.kind === 'dir'
                     ? t('chat.mentionDirCount', { count: row.count ?? 0 })
-                    : row.collection;
+                    : row.wikiPath ?? row.collection;
               return (
                 <button
                   key={key}
@@ -1039,10 +981,12 @@ function Composer() {
                   <span
                     style={{
                       marginLeft: 'auto',
-                      flex: 'none',
+                      flex: '0 1 auto', minWidth: 0, maxWidth: '45%',
+                      overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
                       fontSize: 'var(--text-caption)',
                       color: 'var(--text-quaternary)',
                     }}
+                    title={meta}
                   >
                     {meta}
                   </span>
@@ -1070,7 +1014,7 @@ function Composer() {
             rows={2}
             className="pith-composer"
             placeholder={
-              boot?.needsOnboarding
+              !boot?.ready
                 ? t('chat.composerNeedsProvider')
                 : t('chat.composerPlaceholder')
             }
@@ -1079,7 +1023,7 @@ function Composer() {
             // 光标移动（点击 / 方向键 / 选区）也要更新 @-mention 锚点。
             onSelect={(e) => setCursor((e.target as HTMLTextAreaElement).selectionStart ?? cursor)}
             onKeyDown={onKeyDown}
-            disabled={boot?.needsOnboarding ?? false}
+            disabled={!boot?.ready || Boolean(chat?.readOnly || chat?.runtimeSelection)}
           />
           <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
             <span style={{ fontSize: 'var(--text-caption)', color: 'var(--text-quaternary)' }}>
@@ -1096,7 +1040,11 @@ function Composer() {
                 }}
               >
                 <Sparkles size={12} />
-                {(boot?.providers?.length ?? 0) > 0 ? (
+                {!boot?.ready ? (
+                  <Button variant="ghost" size="sm" disabled={!boot} onClick={() => useStore.getState().openSettings('models')}>
+                    {boot ? t('nav.configureModel') : t('nav.loading')}
+                  </Button>
+                ) : boot.providers.length > 0 ? (
                   <select
                     value={boot?.provider ?? ''}
                     onChange={(e) => void switchProvider(e.target.value)}
@@ -1112,6 +1060,7 @@ function Composer() {
                       padding: 0,
                     }}
                   >
+                    {!boot?.providers.some(p => p.name === boot.provider) && <option value={boot?.provider ?? ''} disabled>{t('chat.chooseApi')}</option>}
                     {boot?.providers.map((p) => (
                       <option key={p.name} value={p.name}>
                         {p.model || p.name}
@@ -1137,7 +1086,7 @@ function Composer() {
                   size="sm"
                   iconRight={<ArrowUp size={15} />}
                   onClick={submit}
-                  disabled={!text.trim()}
+                  disabled={!boot?.ready || !activeSession || !text.trim() || chat?.readOnly || Boolean(chat?.runtimeSelection)}
                 >
                   {t('chat.send')}
                 </Button>

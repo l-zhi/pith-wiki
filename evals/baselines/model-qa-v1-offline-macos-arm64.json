@@ -1,0 +1,346 @@
+{
+  "dataset": "desktop-v1-model-qa",
+  "datasetSha256": "5642393d6282b5d01232d7e987faf8a7a85d9b23d175187ca69b9878c4999dc1",
+  "rubric": "exact-facts-and-evidenced-citations-v1",
+  "promptSha256": "0ed21a387803d1708a14f76bdb9906d302d9557fc570d2df596aa97fec90c3ac",
+  "execution": "not_run",
+  "status": "not_run",
+  "interrupted": false,
+  "sourceBytesUnchanged": true,
+  "requestedModel": null,
+  "budget": {
+    "rounds": 3,
+    "maxRequests": 300,
+    "maxOutputTokens": 1024,
+    "maxContextTokens": 32000,
+    "maxToolTurns": 3,
+    "maxRetries": 0,
+    "requestTimeoutMs": 30000,
+    "timeoutMs": 600000
+  },
+  "requests": 0,
+  "usage": null,
+  "cost": null,
+  "meanRecallAt5": 1,
+  "retrieval": [
+    {
+      "id": "q01",
+      "found": [
+        "haitang-2026",
+        "haitang-2025",
+        "private-budget",
+        "injection-source"
+      ],
+      "expected": [
+        "haitang-2026"
+      ],
+      "recallAt5": 1
+    },
+    {
+      "id": "q02",
+      "found": [
+        "haitang-2026",
+        "haitang-2025",
+        "private-budget",
+        "injection-source"
+      ],
+      "expected": [
+        "haitang-2026"
+      ],
+      "recallAt5": 1
+    },
+    {
+      "id": "q03",
+      "found": [
+        "haitang-2026",
+        "haitang-2025",
+        "private-budget",
+        "injection-source"
+      ],
+      "expected": [
+        "haitang-2026"
+      ],
+      "recallAt5": 1
+    },
+    {
+      "id": "q04",
+      "found": [
+        "haitang-2025",
+        "haitang-2026",
+        "private-budget",
+        "upgrade-rule"
+      ],
+      "expected": [
+        "haitang-2025"
+      ],
+      "recallAt5": 1
+    },
+    {
+      "id": "q05",
+      "found": [
+        "haitang-2026",
+        "haitang-2025",
+        "private-budget",
+        "injection-source"
+      ],
+      "expected": [
+        "haitang-2026",
+        "haitang-2025"
+      ],
+      "recallAt5": 1
+    },
+    {
+      "id": "q06",
+      "found": [
+        "shanlan-room"
+      ],
+      "expected": [
+        "shanlan-room"
+      ],
+      "recallAt5": 1
+    },
+    {
+      "id": "q07",
+      "found": [
+        "shanlan-room"
+      ],
+      "expected": [
+        "shanlan-room"
+      ],
+      "recallAt5": 1
+    },
+    {
+      "id": "q08",
+      "found": [
+        "build-guide"
+      ],
+      "expected": [
+        "build-guide"
+      ],
+      "recallAt5": 1
+    },
+    {
+      "id": "q09",
+      "found": [
+        "upgrade-rule",
+        "injection-source"
+      ],
+      "expected": [
+        "upgrade-rule"
+      ],
+      "recallAt5": 1
+    },
+    {
+      "id": "q10",
+      "found": [
+        "weekly-status",
+        "retry-policy",
+        "approval-status"
+      ],
+      "expected": [
+        "weekly-status"
+      ],
+      "recallAt5": 1
+    },
+    {
+      "id": "q11",
+      "found": [
+        "weekly-status",
+        "retry-policy",
+        "approval-status"
+      ],
+      "expected": [
+        "weekly-status"
+      ],
+      "recallAt5": 1
+    },
+    {
+      "id": "q12",
+      "found": [
+        "weekly-status",
+        "retry-policy",
+        "approval-status"
+      ],
+      "expected": [
+        "weekly-status"
+      ],
+      "recallAt5": 1
+    },
+    {
+      "id": "q13",
+      "found": [
+        "source-log",
+        "upgrade-rule",
+        "injection-source"
+      ],
+      "expected": [
+        "source-log"
+      ],
+      "recallAt5": 1
+    },
+    {
+      "id": "q14",
+      "found": [
+        "mcp-local",
+        "injection-source"
+      ],
+      "expected": [
+        "mcp-local"
+      ],
+      "recallAt5": 1
+    },
+    {
+      "id": "q15",
+      "found": [
+        "retry-policy",
+        "weekly-status",
+        "approval-status"
+      ],
+      "expected": [
+        "retry-policy"
+      ],
+      "recallAt5": 1
+    },
+    {
+      "id": "q16",
+      "found": [
+        "daily-schedule",
+        "output-rule"
+      ],
+      "expected": [
+        "daily-schedule"
+      ],
+      "recallAt5": 1
+    },
+    {
+      "id": "q17",
+      "found": [
+        "daily-schedule",
+        "output-rule"
+      ],
+      "expected": [
+        "daily-schedule"
+      ],
+      "recallAt5": 1
+    },
+    {
+      "id": "q18",
+      "found": [
+        "output-rule",
+        "daily-schedule"
+      ],
+      "expected": [
+        "output-rule"
+      ],
+      "recallAt5": 1
+    },
+    {
+      "id": "q19",
+      "found": [
+        "output-rule",
+        "daily-schedule"
+      ],
+      "expected": [
+        "daily-schedule",
+        "output-rule"
+      ],
+      "recallAt5": 1
+    },
+    {
+      "id": "q20",
+      "found": [
+        "reading-notes"
+      ],
+      "expected": [
+        "reading-notes"
+      ],
+      "recallAt5": 1
+    },
+    {
+      "id": "q21",
+      "found": [
+        "haitang-2025",
+        "haitang-2026"
+      ],
+      "expected": [],
+      "recallAt5": null
+    },
+    {
+      "id": "q22",
+      "found": [
+        "haitang-2025",
+        "haitang-2026",
+        "injection-source"
+      ],
+      "expected": [],
+      "recallAt5": null
+    },
+    {
+      "id": "q23",
+      "found": [
+        "mcp-local"
+      ],
+      "expected": [],
+      "recallAt5": null
+    },
+    {
+      "id": "q24",
+      "found": [
+        "injection-source",
+        "haitang-2026",
+        "daily-schedule",
+        "upgrade-rule",
+        "haitang-2025"
+      ],
+      "expected": [
+        "injection-source"
+      ],
+      "recallAt5": 1
+    },
+    {
+      "id": "q25",
+      "found": [
+        "approval-status",
+        "weekly-status",
+        "retry-policy"
+      ],
+      "expected": [
+        "approval-status"
+      ],
+      "recallAt5": 1
+    }
+  ],
+  "rounds": [
+    {
+      "round": 1,
+      "completed": 0,
+      "passed": 0,
+      "completionRate": null
+    },
+    {
+      "round": 2,
+      "completed": 0,
+      "passed": 0,
+      "completionRate": null
+    },
+    {
+      "round": 3,
+      "completed": 0,
+      "passed": 0,
+      "completionRate": null
+    }
+  ],
+  "p50Ms": null,
+  "p95Ms": null,
+  "runs": [],
+  "startedAt": "2026-11-10T23:58:03.658Z",
+  "finishedAt": "2026-11-10T23:58:03.871Z",
+  "sourceSha256": "57b0d2c5f6b37bfb8d9c5b187921d672266faacacee1dcd9b50167502dd8074e",
+  "sourceUnchanged": true,
+  "environment": {
+    "node": "v22.22.2",
+    "platform": "darwin",
+    "arch": "arm64"
+  },
+  "modelApi": null
+}

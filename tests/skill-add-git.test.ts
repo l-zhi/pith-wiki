@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { resolveGitSource } from '../src/cli/skillCommands.js';
+import { resolveGitSource } from '../src/skills/install.js';
 import { loadSkill } from '../src/skills/index.js';
 
 let tmp: string;
