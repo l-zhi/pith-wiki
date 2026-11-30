@@ -1011,6 +1011,9 @@ export const useStore = create<PithStore>((set, get) => {
           }
           return;
         }
+        case 'library.collectionsChanged':
+          void get().refreshCollections(true);
+          return;
         case 'library.changed':
           reloadLibraryView();
           return;

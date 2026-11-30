@@ -19,6 +19,15 @@ beforeEach(async () => {
   request.mockReset();
 });
 
+it('shows an empty watched collection without reloading the current reader', async () => {
+  const { useStore } = await import('../desktop/src/renderer/src/store');
+  request.mockResolvedValueOnce([{ id: 'new', count: 0 }]);
+  useStore.getState().handleEvent({ kind: 'library.collectionsChanged' });
+  await vi.waitFor(() => expect(useStore.getState().collections).toEqual([{ id: 'new', count: 0 }]));
+  expect(request).toHaveBeenCalledTimes(1);
+  expect(useStore.getState()).toMatchObject({ collection: 'work', entryId: 'kept', libraryPath: ['root', 'nested'] });
+});
+
 it('preserves known collections on failure and distinguishes a successful empty retry', async () => {
   const { useStore } = await import('../desktop/src/renderer/src/store');
   request.mockRejectedValueOnce(new Error('private failure detail'));

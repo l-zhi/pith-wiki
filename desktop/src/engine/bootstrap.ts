@@ -16,6 +16,7 @@ import fs from 'node:fs';
 import { createTelemetry } from '@core/telemetry.js';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { runSkillCommandProbe } from './skillCommandProbe.js';
 import { previewWatchFolder, mergeWatchDirectory, assertWatchFolderOverlap } from './watchFolders.js';
 import { imageTextConverter, sourceAvailabilityChecker, watchPlaceholderResolver, sourceBytesReader } from './imageText.js';
@@ -78,7 +79,7 @@ import { createHydrationService, type HydrationService } from '@core/wiki/hydrat
 import { buildConverterPipeline } from '@core/wiki/converters/index.js';
 import { QueueStore, QueueLockedError } from '@core/wiki/queue/store.js';
 import { runQueue } from '@core/wiki/queue/runner.js';
-import { runWatcher, resolveWatchTarget, WatcherCloseError } from '@core/wiki/queue/watcher.js';
+import { runWatcher, resolveWatchTarget, watchSubdirectoryFolders, type ResolvedWatchTarget, WatcherCloseError } from '@core/wiki/queue/watcher.js';
 import { controlJob, ignoreJobs, retryDeadJobs, reuseConfirmedSourceJobs } from '@core/wiki/queue/control.js';
 import { assertTaskAccess, readTaskDigest, readTaskImage } from './taskDashboard.js';
 
@@ -139,6 +140,7 @@ const transport: Transport = {
 /* ───────────────────────── services ───────────────────────── */
 
 interface Services {
+  watchedSubdirectories: Map<string, string[]>;
   recovery?: Awaited<ReturnType<typeof openRecoveryCopy>>;
   mcpConnections: McpConnections;
   wereadConnection: WeReadConnection;
@@ -412,7 +414,9 @@ async function initServices(): Promise<Services> {
   let digestTimer: ReturnType<typeof setInterval> | null = null;
   let stopPromise: Promise<void> | null = null;
 
+  const watchTargets: ResolvedWatchTarget[] = [];
   const services: Services = {
+    watchedSubdirectories: new Map(),
     recovery,
     mcpConnections,
     wereadConnection,
@@ -459,11 +463,14 @@ async function initServices(): Promise<Services> {
       if (config.queueAutoStart && !config.readOnly) {
         ensureQueueDirs(config);
         if (config.watchAutoStart) {
-          for (const target of config.watchDirs.filter(w => w.enabled !== false)) resolveWatchTarget(target, {
-            workspaceRoot: config.workspaceRoot, wikiRoot: config.wikiRoot,
-            maxPayloadBytes: config.maxToolPayloadBytes, readOnly: config.readOnly,
-            additionalReadPaths: config.additionalReadPaths,
-          });
+          for (const target of config.watchDirs.filter(w => w.enabled !== false)) {
+            const resolved = resolveWatchTarget(target, {
+              workspaceRoot: config.workspaceRoot, wikiRoot: config.wikiRoot,
+              maxPayloadBytes: config.maxToolPayloadBytes, readOnly: config.readOnly,
+              additionalReadPaths: config.additionalReadPaths,
+            });
+            if (!resolved.collection && resolved.collectionFromSubdir && resolved.recursive) watchTargets.push(resolved);
+          }
         }
         try { release = store.acquireLock(); }
         catch (error) {
@@ -570,6 +577,16 @@ async function initServices(): Promise<Services> {
       services.workerError = workerError;
       // 队列变化推送：2s 比对一次 digest，变了才广播。替代 renderer 侧的盲轮询，
       // 也让侧边栏 Collections 能跟着后台水合实时长出来。
+      // Stat only the watched roots on idle ticks. A direct child add, rename
+      // or removal changes its parent's revision even when no file was queued.
+      const rootRevision = () => watchTargets.map(target => {
+        try {
+          const stat = fs.statSync(target.path, { bigint: true });
+          return [stat.dev, stat.ino, stat.mtimeNs, stat.ctimeNs].join(':');
+        } catch { return 'unavailable'; }
+      }).join('|');
+      let lastRevision = rootRevision();
+      services.watchedSubdirectories = watchSubdirectoryFolders(watchTargets);
       let lastDigestJson = '';
       digestTimer = setInterval(() => {
         try {
@@ -584,6 +601,20 @@ async function initServices(): Promise<Services> {
           }
         } catch {
           /* state.json 短暂不可读时跳过本拍 */
+        }
+        if (!ac.signal.aborted && watchTargets.length) {
+          const revision = rootRevision();
+          if (revision !== lastRevision) {
+            try {
+              const folders = watchSubdirectoryFolders(watchTargets);
+              const previous = services.watchedSubdirectories;
+              services.watchedSubdirectories = folders;
+              lastRevision = revision;
+              if (!isDeepStrictEqual(folders, previous)) bridge.emit({ kind: 'library.collectionsChanged' });
+            } catch {
+              // Keep the last snapshot and retry on the next tick.
+            }
+          }
         }
       }, 2000);
 
@@ -872,12 +903,13 @@ async function handle(req: EngineRequest): Promise<unknown> {
       const watch = watchSet(s.config);
       const output = s.config.digestCollection;
       const byCol = new Map<string, number>();
+      for (const id of s.watchedSubdirectories.keys()) byCol.set(id, 0);
       for (const e of s.library.list()) byCol.set(e.collection, (byCol.get(e.collection) ?? 0) + 1);
       for (const source of pendingSources(s).documents) byCol.set(source.collection, (byCol.get(source.collection) ?? 0) + 1);
       byCol.set(output, (byCol.get(output) ?? 0) + extraOutputFiles(s).length);
       return [...byCol.entries()]
         .map(([id, count]) => ({ id, count, watch: watch.has(id), output: id === output,
-          folderPaths: collectionFolders(s.config, id) }))
+          folderPaths: count === 0 && id !== output ? s.watchedSubdirectories.get(id) ?? [] : collectionFolders(s.config, id) }))
         .sort((a, b) => b.count - a.count || a.id.localeCompare(b.id));
     }
     case 'library.entries': {
