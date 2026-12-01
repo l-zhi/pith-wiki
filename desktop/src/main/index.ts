@@ -2,14 +2,15 @@
  * Electron main —— 哑壳（ADR-0006）：窗口管理 + spawn Engine + envelope 转发。
  * 不解析任何 EngineBridge payload；renderer ↔ Engine 的消息原样穿透。
  */
-import { app, autoUpdater as nativeUpdater, BrowserWindow, dialog, ipcMain, Notification, shell, utilityProcess, type UtilityProcess } from 'electron';
+import { app, autoUpdater as nativeUpdater, BrowserWindow, dialog, ipcMain, Notification, safeStorage, shell, utilityProcess, type UtilityProcess } from 'electron';
+import { createEmailAccount } from './emailAccount.js';
 import { TaskNotifications } from './taskNotifications.js';
 import { RecoveryWindow } from './recoveryWindow.js';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { showFolderContextMenu } from './folderContextMenu.js';
 import { openSourceWith } from './openSourceWith.js';
 import { shutdownEngine } from './engineShutdown.js';
@@ -24,6 +25,9 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 // Keep the existing browser storage location when changing the display name.
 // The OS/Dock name is supplied separately by the native application bundle.
+const accountErrorCodes = new Set(['invalid_email', 'invalid_code_format', 'invalid_code', 'rate_limited',
+  'account_disabled', 'mail_unavailable', 'unknown_tenant', 'service_unavailable', 'network_error',
+  'session_storage_error', 'account_busy']);
 const userDataPath = app.getPath('userData');
 app.setName('Pith');
 app.setPath('userData', userDataPath);
@@ -162,6 +166,7 @@ function createWindow(): void {
     ...(iconPath ? { icon: iconPath } : {}),
     webPreferences: {
       preload: path.join(__dirname, '../preload/index.mjs'),
+      additionalArguments: app.isPackaged ? [] : ['--pith-email-test'],
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: false,
@@ -242,6 +247,36 @@ app.whenReady().then(() => {
   }
   const mainFrame = (event: { sender: Electron.WebContents; senderFrame: Electron.WebFrameMain | null }) =>
     !!win && !win.isDestroyed() && event.sender === win.webContents && event.senderFrame === win.webContents.mainFrame && !isQuitting;
+  // The supplied tenant is for test accounts. Packaged releases require a production tenant.
+  let emailAccount: ReturnType<typeof createEmailAccount> | undefined;
+  ipcMain.handle('account.request', async (event, action: unknown, ...args: unknown[]) => {
+    const renderer = process.env.ELECTRON_RENDERER_URL ?? pathToFileURL(path.join(__dirname, '../renderer/index.html')).href;
+    if (app.isPackaged || !mainFrame(event) || !event.senderFrame ||
+        event.senderFrame.url.split('#')[0] !== new URL(renderer).href.split('#')[0]) {
+      return { ok: false, error: 'account_unavailable' };
+    }
+    try {
+      emailAccount ??= createEmailAccount({
+        tenantId: 'pith-test',
+        baseUrl: 'https://cloudbase-4gb36ptu13ae704a-1255367299.ap-shanghai.app.tcloudbase.com/v1/auth',
+        storePath: path.join(userDataPath, 'accounts', 'pith-test.session'),
+        safeStorage,
+      });
+      if (action === 'status' && !args.length) return { ok: true, data: emailAccount.status() };
+      if (action === 'logout' && !args.length) return { ok: true, data: await emailAccount.logout() };
+      const [email, code] = args;
+      if (typeof email !== 'string' || email.length > 254) return { ok: false, error: 'invalid_email' };
+      if (action === 'sendCode' && args.length === 1) return { ok: true, data: await emailAccount.sendCode(email) };
+      if (action === 'login' && args.length === 2) {
+        if (typeof code !== 'string' || !/^\d{6}$/.test(code)) return { ok: false, error: 'invalid_code_format' };
+        return { ok: true, data: await emailAccount.login(email, code) };
+      }
+      return { ok: false, error: 'invalid_request' };
+    } catch (error) {
+      const code = error instanceof Error ? error.message : '';
+      return { ok: false, error: accountErrorCodes.has(code) ? code : 'service_unavailable' };
+    }
+  });
   ipcMain.handle('recovery.open', async (event, directory: unknown) => {
     if (!mainFrame(event) || updateOwnsEngine || openingRecovery || typeof directory !== 'string') throw new Error('当前无法打开副本窗口。');
     if (recovery) { recovery.focus(); throw new Error('请先关闭当前副本窗口，再选择另一个副本。'); }

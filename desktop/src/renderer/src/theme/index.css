@@ -319,6 +319,18 @@ body,
 .local-profile-edit { border: 0; background: none; color: var(--text-link); cursor: pointer; font: inherit; }
 .local-preference-error { margin: 12px 20px; color: var(--status-dead); font-size: var(--text-callout); }
 
+.email-account-settings { margin-bottom: 24px; }
+.email-account-settings h2 { margin-bottom: 12px; }
+.email-account-settings form { display: grid; gap: 8px; }
+.email-account-settings label { font-size: var(--text-subhead); font-weight: 600; }
+.email-account-help, .email-account-settings [role="status"] { margin: 0; font-size: var(--text-subhead); color: var(--text-secondary); }
+.email-account-help { margin-bottom: 8px; }
+.email-account-field, .email-account-session { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.email-account-field > div { flex: 1 1 200px; min-width: 0; }
+.email-account-field + label { margin-top: 6px; }
+.email-account-session > span { flex: 1; overflow-wrap: anywhere; }
+.email-account-error { margin: 8px 0 0; color: var(--status-dead); font-size: var(--text-subhead); }
+
 /* Settings follow the approved categorized layout; panels share one draft. */
 .settings-shell { height: 100%; display: flex; flex-direction: column; background: var(--surface-card); color: var(--text-primary); }
 .settings-shell [hidden] { display: none !important; }

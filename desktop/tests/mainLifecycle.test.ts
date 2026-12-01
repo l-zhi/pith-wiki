@@ -48,6 +48,7 @@ vi.mock('electron', async () => {
   state.ipc.handle = vi.fn();
   return {
     app, BrowserWindow: Window, Notification, ipcMain: state.ipc,
+    safeStorage: { isEncryptionAvailable: () => false },
     utilityProcess: { fork: vi.fn(() => { const child = new Child(); state.children.push(child); return child; }) },
     dialog: { showSaveDialog: vi.fn(), showOpenDialog: vi.fn() }, shell: {}, Menu: {}, clipboard: {},
   };
@@ -86,6 +87,32 @@ describe('main lifecycle wiring', () => {
     expect(state.app.setPath).toHaveBeenCalledWith('userData', '/fixture/existing-browser-data');
     expect(state.windows[0].options.title).toBe('Pith');
   });
+  it('restricts test account requests to the expected document of the main window', async () => {
+    const electron = await import('electron');
+    const handler = () => vi.mocked(electron.ipcMain.handle).mock.calls.find(([channel]) => channel === 'account.request')![1];
+    vi.stubEnv('ELECTRON_RENDERER_URL', 'http://localhost:5273');
+    const web = state.windows[0].webContents;
+    web.mainFrame.url = 'http://localhost:5273/';
+    const event = { sender: web, senderFrame: web.mainFrame };
+    const outgoing = vi.fn(async () => Response.json({ expires_in: 300 }, { status: 202 }));
+    vi.stubGlobal('fetch', outgoing);
+    expect(await handler()({ ...event, senderFrame: { url: web.mainFrame.url } } as never, 'sendCode', 'user@example.com'))
+      .toMatchObject({ ok: false, error: 'account_unavailable' });
+    web.mainFrame.url = 'https://example.test/';
+    expect(await handler()(event as never, 'logout')).toMatchObject({ ok: false, error: 'account_unavailable' });
+    web.mainFrame.url = 'http://localhost:5273/';
+    expect(await handler()(event as never, 'login', 'user@example.com', 123456)).toMatchObject({ ok: false, error: 'invalid_code_format' });
+    expect(outgoing).not.toHaveBeenCalled();
+    expect(await handler()(event as never, 'sendCode', 'user@example.com')).toEqual({ ok: true, data: { expiresIn: 300 } });
+    expect(outgoing).toHaveBeenCalledTimes(1);
+    await loadMain(true);
+    const releaseWindow = state.windows[0].webContents;
+    releaseWindow.mainFrame.url = 'http://localhost:5273/';
+    expect(await handler()({ sender: releaseWindow, senderFrame: releaseWindow.mainFrame } as never, 'sendCode', 'user@example.com'))
+      .toMatchObject({ ok: false, error: 'account_unavailable' });
+    expect(outgoing).toHaveBeenCalledTimes(1);
+  });
+
   it('resolves large output paths through Engine and exports the prepared snapshot without leaking the path receipt', async () => {
     const electron = await import('electron');
     const handler = vi.mocked(electron.ipcMain.handle).mock.calls.find(([name]) => name === 'os.exportFile')![1];

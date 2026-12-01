@@ -6,7 +6,24 @@ import { clipboard, contextBridge, ipcRenderer } from 'electron';
 import type { AppUpdateAction, AppUpdateState } from '../shared/updates.js';
 import type { FileExportInput, OutputExportReference, MarkdownExportInput, MarkdownExportResult } from '../shared/export.js';
 
+import type { EmailAccountAPI } from '../shared/protocol.js';
+
+async function accountRequest<T>(action: string, ...args: string[]): Promise<T> {
+  const result = await ipcRenderer.invoke('account.request', action, ...args);
+  if (!result.ok) throw new Error(result.error);
+  return result.data;
+}
+
+const emailAccount: EmailAccountAPI = {
+  available: process.argv.includes('--pith-email-test') && !process.argv.includes('--pith-recovery-window'),
+  status: () => accountRequest('status'),
+  sendCode: email => accountRequest('sendCode', email),
+  login: (email, code) => accountRequest('login', email, code),
+  logout: () => accountRequest('logout'),
+};
+
 contextBridge.exposeInMainWorld('pith', {
+  emailAccount,
   recoveryWindow: process.argv.includes('--pith-recovery-window'),
   openRecovery: (directory: string) => ipcRenderer.invoke('recovery.open', directory) as Promise<{ ok: boolean }>,
   post: (msg: unknown) => ipcRenderer.send('bridge', msg),

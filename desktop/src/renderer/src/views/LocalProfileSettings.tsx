@@ -1,9 +1,10 @@
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button, Card, Input } from '../ds';
+import { EmailAccountSettings } from './EmailAccountSettings';
 import { LOCAL_AVATARS, useStore } from '../store';
 
-/** Display preferences only: no account, model context or Engine rebuild. */
+/** Local display preferences stay independent of the optional email account. */
 export function LocalProfileSettings() {
   const { t } = useTranslation();
   const profile = useStore(s => s.localProfile);
@@ -21,7 +22,9 @@ export function LocalProfileSettings() {
     try { save({ ...profile, name }); closeEdit(); }
     catch { setError(true); }
   };
-  return <section className="local-profile-settings" aria-labelledby="local-profile-title">
+  return <>
+    {typeof window !== 'undefined' && window.pith?.emailAccount?.available && <EmailAccountSettings/>}
+    <section className="local-profile-settings" aria-labelledby="local-profile-title">
     <h2 id="local-profile-title">{t('localPreferences.title')}</h2>
     <p>{t('localPreferences.hint')}</p>
     <Card padding="0">
@@ -59,5 +62,5 @@ export function LocalProfileSettings() {
       </div>
       {error && <p className="local-preference-error" role="alert">{t('localPreferences.saveError')}</p>}
     </Card>
-  </section>;
+  </section></>;
 }

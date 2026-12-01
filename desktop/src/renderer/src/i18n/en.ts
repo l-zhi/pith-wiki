@@ -6,6 +6,24 @@ type Shape<T> = { [K in keyof T]: T[K] extends string ? string : Shape<T[K]> };
 export const en: Shape<typeof zh> = {
   pagination: { label: 'List pagination', previous: 'Previous', next: 'Next', page: 'Go to page', number: 'Page {{page}}', goto: 'Go to', go: 'Go' },
   settingsSections: { profile: 'Personal details', models: 'Providers & models', appearance: 'Appearance', general: 'General', watch: 'Watched folders', updates: 'About & updates', navigation: 'Settings categories', close: 'Close settings', unsaved: 'Unsaved changes' },
+  emailAccount: {
+    title: 'Pith test account', hint: 'Verifying your email for the first time creates a test account. You can also use your local library offline.',
+    email: 'Email', code: 'Six-digit code', send: 'Send code', resend: 'Resend code', sending: 'Sending…',
+    wait: 'Resend in {{seconds}} s', sent: 'Check your email. The code is valid for {{minutes}} minutes.',
+    login: 'Verify and sign in', signingIn: 'Signing in…', logout: 'Sign out', loading: 'Reading account status…', retry: 'Retry account status',
+    localLogout: 'Signed out on this device. The service could not confirm sign-out. This session will expire automatically.',
+    errors: {
+      invalid_email: 'Enter a valid email address.', invalid_code_format: 'Enter the six digits from your email.',
+      invalid_code: 'The code is incorrect or has expired. Check your latest email or request a new code.',
+      rate_limited: 'Too many requests. Try again later.', account_disabled: 'This account has been disabled. Contact your administrator.',
+      mail_unavailable: 'Email delivery is temporarily unavailable. Try again later.',
+      network_error: 'Could not reach the account service. Check your connection and try again.',
+      unknown_tenant: 'The test account service is misconfigured. Contact your administrator.',
+      session_storage_error: 'Could not access your saved sign-in. Check the app’s data folder permissions.',
+      account_busy: 'Another sign-in is in progress. Try again shortly.',
+      service_unavailable: 'The account action could not be completed. Try again later.',
+    },
+  },
   localPreferences: {
     title: 'Personal details', hint: 'Your name and avatar are only used in this device’s interface.', defaultName: 'Local user',
     avatar: 'Avatar', changeAvatar: 'Change avatar', chooseAvatar: 'Choose an avatar', avatarOption: 'Choose avatar {{avatar}}',
