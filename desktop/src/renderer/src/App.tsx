@@ -28,6 +28,19 @@ export function App() {
   const dismissAllNotices = useStore((s) => s.dismissAllNotices);
   const refreshQueue = useStore((s) => s.refreshQueue);
   const refreshCollections = useStore((s) => s.refreshCollections);
+  const emailAccount = useStore(s => s.emailAccount);
+  const refreshEmailAccount = useStore(s => s.refreshEmailAccount);
+
+  React.useEffect(() => { void refreshEmailAccount(); }, [refreshEmailAccount]);
+
+  React.useEffect(() => {
+    if (!emailAccount) return;
+    const timeout = window.setTimeout(() => {
+      const state = useStore.getState();
+      if (state.emailAccount === emailAccount) state.setEmailAccount(null);
+    }, Math.max(0, emailAccount.expiresAt - Date.now()));
+    return () => window.clearTimeout(timeout);
+  }, [emailAccount]);
 
   // 主题：auto 跟随系统（设计稿 App.jsx 同款逻辑）
   React.useEffect(() => {

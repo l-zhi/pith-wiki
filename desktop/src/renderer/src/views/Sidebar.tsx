@@ -14,7 +14,7 @@ import {
 import { useTranslation } from 'react-i18next';
 import { SidebarItem } from '../ds';
 import { LogoLockup } from '../Logo';
-import { useStore } from '../store';
+import { emailAvatar, useStore } from '../store';
 import { CreateWiki } from './CreateWiki';
 
 /**
@@ -37,6 +37,7 @@ export function Sidebar() {
   const searchOpen = useStore(s => s.globalSearchOpen);
   const openLibrarySearch = useStore(s => s.openLibrarySearch);
   const localProfile = useStore(s => s.localProfile);
+  const account = useStore(s => s.emailAccount);
   const boot = useStore((s) => s.boot);
   const { t, i18n } = useTranslation();
 
@@ -169,11 +170,11 @@ export function Sidebar() {
               flex: 'none',
             }}
           >
-            <span aria-hidden="true">{localProfile.avatar}</span>
+            <span aria-hidden="true">{account ? emailAvatar(account.email) : localProfile.avatar}</span>
           </span>
           <span style={{ flex: 1, minWidth: 0 }}>
-            <span style={{ display: 'block', fontSize: 'var(--text-subhead)', fontWeight: 600, color: 'var(--text-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-              {localProfile.name || t('localPreferences.defaultName')}
+            <span title={account?.email} style={{ display: 'block', fontSize: 'var(--text-subhead)', fontWeight: 600, color: 'var(--text-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {account?.email || localProfile.name || t('localPreferences.defaultName')}
             </span>
             <span
               style={{

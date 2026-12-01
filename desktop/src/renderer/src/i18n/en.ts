@@ -7,9 +7,11 @@ export const en: Shape<typeof zh> = {
   pagination: { label: 'List pagination', previous: 'Previous', next: 'Next', page: 'Go to page', number: 'Page {{page}}', goto: 'Go to', go: 'Go' },
   settingsSections: { profile: 'Personal details', models: 'Providers & models', appearance: 'Appearance', general: 'General', watch: 'Watched folders', updates: 'About & updates', navigation: 'Settings categories', close: 'Close settings', unsaved: 'Unsaved changes' },
   emailAccount: {
-    title: 'Pith test account', hint: 'Verifying your email for the first time creates a test account. You can also use your local library offline.',
+    title: 'Pith test account', start: 'Register / sign in with email', hint: 'Test environment. Verifying a new email creates an account.',
+    recipient: 'Code sent to {{email}}', changeEmail: 'Change email', expired: 'This code has expired. Request a new one.',
+    readFailed: 'Could not read your sign-in status.',
     email: 'Email', code: 'Six-digit code', send: 'Send code', resend: 'Resend code', sending: 'Sending…',
-    wait: 'Resend in {{seconds}} s', sent: 'Check your email. The code is valid for {{minutes}} minutes.',
+    wait: 'Resend in {{seconds}} s', sent: 'The code is valid for {{minutes}} minutes.',
     login: 'Verify and sign in', signingIn: 'Signing in…', logout: 'Sign out', loading: 'Reading account status…', retry: 'Retry account status',
     localLogout: 'Signed out on this device. The service could not confirm sign-out. This session will expire automatically.',
     errors: {
@@ -25,7 +27,7 @@ export const en: Shape<typeof zh> = {
     },
   },
   localPreferences: {
-    title: 'Personal details', hint: 'Your name and avatar are only used in this device’s interface.', defaultName: 'Local user',
+    title: 'Personal details', hint: 'On this device only', defaultName: 'Local user',
     avatar: 'Avatar', changeAvatar: 'Change avatar', chooseAvatar: 'Choose an avatar', avatarOption: 'Choose avatar {{avatar}}',
     name: 'Display name', editName: 'Edit name', saveName: 'Save name', cancel: 'Cancel',
     saveError: 'Could not save local preferences. Try again. Your current settings are unchanged.',

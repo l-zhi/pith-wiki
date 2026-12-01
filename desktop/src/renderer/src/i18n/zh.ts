@@ -7,9 +7,11 @@ export const zh = {
   pagination: { label: '列表分页', previous: '上一页', next: '下一页', page: '跳转页码', number: '第 {{page}} 页', goto: '跳至', go: '跳转' },
   settingsSections: { profile: '个人资料', models: '渠道与模型', appearance: '外观', general: '通用', watch: '监听文件夹', updates: '关于与更新', navigation: '设置分类', close: '关闭设置', unsaved: '有未保存的修改' },
   emailAccount: {
-    title: 'Pith 测试账号', hint: '首次验证邮箱会自动注册测试账号。你也可以继续离线使用本机资料库。',
+    title: 'Pith 测试账号', start: '邮箱注册 / 登录', hint: '当前为测试环境。新邮箱验证后会自动注册。',
+    recipient: '验证码已发至 {{email}}', changeEmail: '更换邮箱', expired: '验证码已过期，请重新发送。',
+    readFailed: '暂时无法读取登录状态。',
     email: '邮箱', code: '六位验证码', send: '获取验证码', resend: '重新发送', sending: '正在发送…',
-    wait: '{{seconds}} 秒后重发', sent: '请查看验证码邮件，验证码有效期为 {{minutes}} 分钟。',
+    wait: '{{seconds}} 秒后重发', sent: '验证码在 {{minutes}} 分钟内有效。',
     login: '验证并登录', signingIn: '正在登录…', logout: '退出账号', loading: '正在读取登录状态…', retry: '重新读取账号',
     localLogout: '已退出本机账号。未能连接服务撤销此次会话，它将在到期时失效。',
     errors: {
@@ -22,7 +24,7 @@ export const zh = {
     },
   },
   localPreferences: {
-    title: '个人资料', hint: '名称和头像仅用于本机界面。', defaultName: '本地用户',
+    title: '个人资料', hint: '仅在此设备使用', defaultName: '本地用户',
     avatar: '头像', changeAvatar: '修改头像', chooseAvatar: '选择头像', avatarOption: '选择头像 {{avatar}}',
     name: '显示名称', editName: '编辑名称', saveName: '保存名称', cancel: '取消',
     saveError: '未能保存本机偏好，请重试。当前设置未改变。',
