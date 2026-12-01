@@ -752,6 +752,17 @@ export type BridgeMessage =
   | { t: 'res'; id: number; clientId?: string; ok: false; error: string }
   | { t: 'evt'; evt: EngineEvent };
 
+/** Public state only. Session credentials live in the desktop main process. */
+export type EmailAccountStatus = { email: string; expiresAt: number } | null;
+
+export interface EmailAccountAPI {
+  available: boolean;
+  status(): Promise<EmailAccountStatus>;
+  sendCode(email: string): Promise<{ expiresIn: number }>;
+  login(email: string, code: string): Promise<NonNullable<EmailAccountStatus>>;
+  logout(): Promise<{ revoked: boolean }>;
+}
+
 export interface Transport {
   post(msg: BridgeMessage): void;
   onMessage(cb: (msg: BridgeMessage) => void): void;

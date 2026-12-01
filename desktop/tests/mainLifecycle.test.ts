@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 const state = vi.hoisted(() => ({
   app: null as any, ipc: null as any, children: [] as any[], windows: [] as any[], notifications: [] as any[],
@@ -48,6 +49,7 @@ vi.mock('electron', async () => {
   state.ipc.handle = vi.fn();
   return {
     app, BrowserWindow: Window, Notification, ipcMain: state.ipc,
+    safeStorage: { isEncryptionAvailable: () => false },
     utilityProcess: { fork: vi.fn(() => { const child = new Child(); state.children.push(child); return child; }) },
     dialog: { showSaveDialog: vi.fn(), showOpenDialog: vi.fn() }, shell: {}, Menu: {}, clipboard: {},
   };
@@ -75,7 +77,7 @@ beforeEach(async () => {
   await loadMain();
 });
 afterEach(() => {
-  vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllEnvs();
+  vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllEnvs(); vi.unstubAllGlobals();
   if (resourcesDescriptor) Object.defineProperty(process, 'resourcesPath', resourcesDescriptor);
   else Reflect.deleteProperty(process, 'resourcesPath');
 });
@@ -86,6 +88,40 @@ describe('main lifecycle wiring', () => {
     expect(state.app.setPath).toHaveBeenCalledWith('userData', '/fixture/existing-browser-data');
     expect(state.windows[0].options.title).toBe('Pith');
   });
+  it('restricts account requests to the expected document of the main window', async () => {
+    const electron = await import('electron');
+    const handler = () => vi.mocked(electron.ipcMain.handle).mock.calls.find(([channel]) => channel === 'account.request')![1];
+    vi.stubEnv('ELECTRON_RENDERER_URL', 'http://localhost:5273');
+    await loadMain();
+    const web = state.windows[0].webContents;
+    web.mainFrame.url = 'http://localhost:5273/';
+    const event = { sender: web, senderFrame: web.mainFrame };
+    const outgoing = vi.fn(async () => Response.json({ expires_in: 300 }, { status: 202 }));
+    vi.stubGlobal('fetch', outgoing);
+    expect(await handler()({ ...event, senderFrame: { url: web.mainFrame.url } } as never, 'sendCode', 'user@example.com'))
+      .toMatchObject({ ok: false, error: 'account_unavailable' });
+    web.mainFrame.url = 'https://example.test/';
+    expect(await handler()(event as never, 'logout')).toMatchObject({ ok: false, error: 'account_unavailable' });
+    web.mainFrame.url = 'http://localhost:5273/';
+    expect(await handler()(event as never, 'login', 'user@example.com', 123456)).toMatchObject({ ok: false, error: 'invalid_code_format' });
+    expect(outgoing).not.toHaveBeenCalled();
+    expect(await handler()(event as never, 'sendCode', 'user@example.com')).toEqual({ ok: true, data: { expiresIn: 300 } });
+    expect(outgoing).toHaveBeenCalledTimes(1);
+    await loadMain(true);
+    const releaseWindow = state.windows[0];
+    expect(releaseWindow.loadURL).not.toHaveBeenCalled();
+    const releaseFrame = releaseWindow.webContents.mainFrame;
+    const releaseEvent = { sender: releaseWindow.webContents, senderFrame: releaseFrame };
+    releaseFrame.url = 'http://localhost:5273/';
+    expect(await handler()(releaseEvent as never, 'sendCode', 'user@example.com'))
+      .toMatchObject({ ok: false, error: 'account_unavailable' });
+    expect(outgoing).toHaveBeenCalledTimes(1);
+    releaseFrame.url = pathToFileURL(releaseWindow.loadFile.mock.calls[0][0]).href + '#profile';
+    expect(await handler()(releaseEvent as never, 'sendCode', 'user@example.com')).toEqual({ ok: true, data: { expiresIn: 300 } });
+    expect(outgoing).toHaveBeenLastCalledWith('https://cloudbase-4gb36ptu13ae704a-1255367299.ap-shanghai.app.tcloudbase.com/v1/auth/code',
+      expect.objectContaining({ body: JSON.stringify({ tenant_id: 'pith', email: 'user@example.com' }) }));
+  });
+
   it('resolves large output paths through Engine and exports the prepared snapshot without leaking the path receipt', async () => {
     const electron = await import('electron');
     const handler = vi.mocked(electron.ipcMain.handle).mock.calls.find(([name]) => name === 'os.exportFile')![1];
@@ -334,6 +370,8 @@ it('isolates the recovery window routing, native actions, network and shutdown f
     expect(env).not.toHaveProperty('PITH_WIKI_HOME'); expect(env).not.toHaveProperty('DEEPSEEK_API_KEY');
     expect(reader.options.webPreferences.partition).not.toContain('persist:');
     expect(reader.options.webPreferences.additionalArguments).toContain('--pith-recovery-window');
+    reader.webContents.mainFrame.url = pathToFileURL(reader.loadFile.mock.calls[0][0]).href;
+    expect(await handler('account.request')(readerEvent, 'status')).toEqual({ ok: false, error: 'account_unavailable' });
     live.postMessage.mockClear(); copyEngine.postMessage.mockClear();
     const request = { t: 'req', id: 99, clientId: 'reader', req: { kind: 'library.collections' } };
     state.ipc.emit('bridge', readerEvent, request);

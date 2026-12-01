@@ -4,6 +4,7 @@ import { create } from 'zustand';
 import type {
   BootstrapDTO,
   CollectionInfo,
+  EmailAccountStatus,
   EngineEvent,
   EntryDetail,
   EntryRefDTO,
@@ -79,6 +80,9 @@ export type Theme = 'light' | 'dark' | 'auto';
 export type SettingsSection = 'profile' | 'models' | 'general' | 'watch' | 'updates';
 export const LOCAL_AVATARS = ['✦', '🌱', '🐈', '📚', '🌊', '☕'] as const;
 export interface LocalProfile { name: string; avatar: string }
+export function emailAvatar(email: string): string {
+  return Array.from(email)[0].toUpperCase();
+}
 const defaultLocalProfile: LocalProfile = { name: '', avatar: LOCAL_AVATARS[0] };
 function readLocalProfile(): LocalProfile {
   try {
@@ -114,6 +118,8 @@ interface PithStore {
   settingsReturnNav: Nav;
   theme: Theme;
   localProfile: LocalProfile;
+  emailAccount: EmailAccountStatus;
+  emailAccountLoad: 'idle' | 'loading' | 'ready' | 'error';
   lang: LangPref;
 
   collections: CollectionInfo[];
@@ -162,6 +168,8 @@ interface PithStore {
   /* actions */
   setTheme(t: Theme): void;
   saveLocalProfile(profile: LocalProfile): void;
+  refreshEmailAccount(): Promise<void>;
+  setEmailAccount(account: EmailAccountStatus): void;
   setLang(l: LangPref): void;
   setNav(nav: Nav): void;
   openSettings(section: SettingsSection): void;
@@ -238,6 +246,7 @@ export const useStore = create<PithStore>((set, get) => {
   let libraryRefreshPending = false;
   let sessionsRequest = 0;
   let settingsRequest = 0;
+  let emailAccountRequest = 0;
   let queueRequest = 0;
   let skillsRequest = 0;
   let scheduleRequest = 0;
@@ -267,6 +276,8 @@ export const useStore = create<PithStore>((set, get) => {
     onboardingDismissed: localStorage.getItem('pith-onboarding-dismissed') === '1',
     theme: (localStorage.getItem('pith-theme') as Theme) || 'auto',
     localProfile: readLocalProfile(),
+    emailAccount: null,
+    emailAccountLoad: 'idle',
     lang: storedLangPref(),
 
     collections: [],
@@ -321,6 +332,23 @@ export const useStore = create<PithStore>((set, get) => {
       // Commit before updating the view; storage failure must not look saved.
       localStorage.setItem('pith-local-profile', JSON.stringify(localProfile));
       set({ localProfile });
+    },
+
+    async refreshEmailAccount() {
+      if (get().emailAccountLoad === 'loading' || !window.pith?.emailAccount?.available) return;
+      const request = ++emailAccountRequest;
+      set({ emailAccountLoad: 'loading' });
+      try {
+        const account = await window.pith.emailAccount.status();
+        if (request === emailAccountRequest) get().setEmailAccount(account);
+      } catch {
+        if (request === emailAccountRequest) set({ emailAccountLoad: 'error' });
+      }
+    },
+
+    setEmailAccount(account) {
+      emailAccountRequest++;
+      set({ emailAccount: account && account.expiresAt > Date.now() ? account : null, emailAccountLoad: 'ready' });
     },
 
     setLang(l) {

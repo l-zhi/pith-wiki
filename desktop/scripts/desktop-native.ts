@@ -14,6 +14,7 @@ import { checkUpdates } from './updates-native.js';
 import { checkProviderDiagnostics } from './provider-probe-native.js';
 import { checkSessions } from './sessions-native.js';
 import { checkSettings } from './settings-native.js';
+import { installAccountFixture } from './email-account-native.js';
 import { checkVisualLayout } from './visual-native.js';
 
 const [copy, root, temp] = process.argv.slice(2);
@@ -53,6 +54,7 @@ async function main() {
       if (channel === 'updates.action') updateHandler = listener;
       register.call(ipcMain, channel, listener);
     };
+    if (writeSettings) installAccountFixture();
     await import(pathToFileURL(path.join(root, 'desktop/out/main/index.js')).href);
     await app.whenReady();
     await until(async () => BrowserWindow.getAllWindows().length === 1, 'Main window');

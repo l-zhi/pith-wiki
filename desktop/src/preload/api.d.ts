@@ -2,10 +2,13 @@
 import type { AppUpdateAction, AppUpdateState } from '../shared/updates.js';
 import type { FileExportInput, OutputExportReference, MarkdownExportInput, MarkdownExportResult } from '../shared/export.js';
 
+import type { EmailAccountAPI } from '../shared/protocol.js';
+
 declare global {
   interface Window {
     pith: {
       recoveryWindow: boolean;
+      emailAccount: EmailAccountAPI;
       openRecovery(directory: string): Promise<{ ok: boolean }>;
       post(msg: unknown): void;
       onMessage(cb: (msg: unknown) => void): void;

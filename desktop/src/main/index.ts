@@ -2,14 +2,15 @@
  * Electron main —— 哑壳（ADR-0006）：窗口管理 + spawn Engine + envelope 转发。
  * 不解析任何 EngineBridge payload；renderer ↔ Engine 的消息原样穿透。
  */
-import { app, autoUpdater as nativeUpdater, BrowserWindow, dialog, ipcMain, Notification, shell, utilityProcess, type UtilityProcess } from 'electron';
+import { app, autoUpdater as nativeUpdater, BrowserWindow, dialog, ipcMain, Notification, safeStorage, shell, utilityProcess, type UtilityProcess } from 'electron';
+import { createEmailAccount } from './emailAccount.js';
 import { TaskNotifications } from './taskNotifications.js';
 import { RecoveryWindow } from './recoveryWindow.js';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { showFolderContextMenu } from './folderContextMenu.js';
 import { openSourceWith } from './openSourceWith.js';
 import { shutdownEngine } from './engineShutdown.js';
@@ -21,9 +22,16 @@ import { validateMarkdownExport, writeMarkdownExport, validateFileExport, writeF
 import type { MarkdownExportResult } from '../shared/export.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const rendererFile = path.join(__dirname, '../renderer/index.html');
+const devRendererUrl = app.isPackaged ? undefined : process.env.ELECTRON_RENDERER_URL;
+const rendererDocument = new URL(devRendererUrl || pathToFileURL(rendererFile)).href.split('#')[0];
+const accountTenant = 'pith';
 
 // Keep the existing browser storage location when changing the display name.
 // The OS/Dock name is supplied separately by the native application bundle.
+const accountErrorCodes = new Set(['invalid_email', 'invalid_code_format', 'invalid_code', 'rate_limited',
+  'account_disabled', 'mail_unavailable', 'unknown_tenant', 'service_unavailable', 'network_error',
+  'session_storage_error', 'account_busy']);
 const userDataPath = app.getPath('userData');
 app.setName('Pith');
 app.setPath('userData', userDataPath);
@@ -104,7 +112,7 @@ function spawnEngine(): void {
   // ~/.pith-wiki-dev，与 CLI 的 tsx dev 入口同语义（见根 src/paths.ts）。Engine 是
   // 打包后的 .js 入口，核心层的 isDevEntrypoint 判不出来，只能在 spawn 处注入。
   // 用户显式设置的 PITH_WIKI_HOME 永远优先。
-  const isDev = Boolean(process.env.ELECTRON_RENDERER_URL);
+  const isDev = Boolean(devRendererUrl);
   const env: Record<string, string> = { ...process.env } as Record<string, string>;
   delete env.PITH_WIKI_RECOVERY_COPY; // Recovery is owned by its separate window.
   // App-owned executable path; never resolve an OCR command from a user skill or PATH.
@@ -178,10 +186,10 @@ function createWindow(): void {
     void recovery?.close();
   });
 
-  if (process.env.ELECTRON_RENDERER_URL) {
-    void win.loadURL(process.env.ELECTRON_RENDERER_URL);
+  if (devRendererUrl) {
+    void win.loadURL(devRendererUrl);
   } else {
-    void win.loadFile(path.join(__dirname, '../renderer/index.html'));
+    void win.loadFile(rendererFile);
   }
 }
 
@@ -242,13 +250,40 @@ app.whenReady().then(() => {
   }
   const mainFrame = (event: { sender: Electron.WebContents; senderFrame: Electron.WebFrameMain | null }) =>
     !!win && !win.isDestroyed() && event.sender === win.webContents && event.senderFrame === win.webContents.mainFrame && !isQuitting;
+  let emailAccount: ReturnType<typeof createEmailAccount> | undefined;
+  ipcMain.handle('account.request', async (event, action: unknown, ...args: unknown[]) => {
+    if (!mainFrame(event) || !event.senderFrame || event.senderFrame.url.split('#')[0] !== rendererDocument) {
+      return { ok: false, error: 'account_unavailable' };
+    }
+    try {
+      emailAccount ??= createEmailAccount({
+        tenantId: accountTenant,
+        baseUrl: 'https://cloudbase-4gb36ptu13ae704a-1255367299.ap-shanghai.app.tcloudbase.com/v1/auth',
+        storePath: path.join(userDataPath, 'accounts', accountTenant + '.session'),
+        safeStorage,
+      });
+      if (action === 'status' && !args.length) return { ok: true, data: emailAccount.status() };
+      if (action === 'logout' && !args.length) return { ok: true, data: await emailAccount.logout() };
+      const [email, code] = args;
+      if (typeof email !== 'string' || email.length > 254) return { ok: false, error: 'invalid_email' };
+      if (action === 'sendCode' && args.length === 1) return { ok: true, data: await emailAccount.sendCode(email) };
+      if (action === 'login' && args.length === 2) {
+        if (typeof code !== 'string' || !/^\d{6}$/.test(code)) return { ok: false, error: 'invalid_code_format' };
+        return { ok: true, data: await emailAccount.login(email, code) };
+      }
+      return { ok: false, error: 'invalid_request' };
+    } catch (error) {
+      const code = error instanceof Error ? error.message : '';
+      return { ok: false, error: accountErrorCodes.has(code) ? code : 'service_unavailable' };
+    }
+  });
   ipcMain.handle('recovery.open', async (event, directory: unknown) => {
     if (!mainFrame(event) || updateOwnsEngine || openingRecovery || typeof directory !== 'string') throw new Error('当前无法打开副本窗口。');
     if (recovery) { recovery.focus(); throw new Error('请先关闭当前副本窗口，再选择另一个副本。'); }
     openingRecovery = true;
     try {
       const reader = new RecoveryWindow(directory, { engine: path.join(__dirname, 'engine.js'), preload: path.join(__dirname, '../preload/index.mjs'),
-        renderer: path.join(__dirname, '../renderer/index.html'), devUrl: process.env.ELECTRON_RENDERER_URL }, () => { if (recovery === reader) recovery = null; });
+        renderer: rendererFile, devUrl: devRendererUrl }, () => { if (recovery === reader) recovery = null; });
       recovery = reader; await reader.open(); return { ok: true };
     } finally { openingRecovery = false; }
   });
