@@ -7,7 +7,7 @@ export const zh = {
   pagination: { label: '列表分页', previous: '上一页', next: '下一页', page: '跳转页码', number: '第 {{page}} 页', goto: '跳至', go: '跳转' },
   settingsSections: { profile: '个人资料', models: '渠道与模型', appearance: '外观', general: '通用', watch: '监听文件夹', updates: '关于与更新', navigation: '设置分类', close: '关闭设置', unsaved: '有未保存的修改' },
   emailAccount: {
-    title: 'Pith 测试账号', start: '邮箱注册 / 登录', hint: '当前为测试环境。新邮箱验证后会自动注册。',
+    title: 'Pith 账号', start: '邮箱注册 / 登录', hint: '首次验证邮箱会自动注册 Pith 账号。',
     recipient: '验证码已发至 {{email}}', changeEmail: '更换邮箱', expired: '验证码已过期，请重新发送。',
     readFailed: '暂时无法读取登录状态。',
     email: '邮箱', code: '六位验证码', send: '获取验证码', resend: '重新发送', sending: '正在发送…',
@@ -18,7 +18,7 @@ export const zh = {
       invalid_email: '请输入有效的邮箱地址。', invalid_code_format: '请输入邮件中的六位数字。',
       invalid_code: '验证码有误或已过期，请检查最新邮件或重新获取验证码。', rate_limited: '请求过于频繁，请稍后再试。',
       account_disabled: '这个账号已停用，请联系管理员。', mail_unavailable: '暂时无法发送邮件，请稍后重试。',
-      network_error: '账号服务连接失败，请检查网络后重试。', unknown_tenant: '测试账号服务配置有误，请联系管理员。',
+      network_error: '账号服务连接失败，请检查网络后重试。', unknown_tenant: '账号服务配置有误，请联系管理员。',
       session_storage_error: '无法访问本机登录信息，请检查应用的数据目录权限。', account_busy: '正在处理另一次登录，请稍后再试。',
       service_unavailable: '暂时无法完成账号操作，请稍后重试。',
     },

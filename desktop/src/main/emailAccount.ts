@@ -86,25 +86,23 @@ export function createEmailAccount(options: EmailAccountOptions) {
 
   function session() {
     if (!loaded) {
-      if (canPersist()) {
-        let bytes: Buffer | undefined;
+      let bytes: Buffer | undefined;
+      try {
+        const info = fs.lstatSync(storePath);
+        if (info.isFile() && info.size <= responseLimit && canPersist()) bytes = fs.readFileSync(storePath);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw new Error('session_storage_error');
+      }
+      if (bytes) {
         try {
-          const info = fs.lstatSync(storePath);
-          if (info.isFile() && info.size <= responseLimit) bytes = fs.readFileSync(storePath);
-        } catch (err) {
-          if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw new Error('session_storage_error');
-        }
-        if (bytes) {
-          try {
-            const saved: unknown = JSON.parse(safeStorage.decryptString(bytes));
-            if (record(saved) && saved.baseUrl === baseUrl && saved.tenantId === tenantId &&
-              typeof saved.email === 'string' && saved.email === normalizeEmail(saved.email) &&
-              typeof saved.token === 'string' && tokenPattern.test(saved.token) &&
-              typeof saved.expiresAt === 'number' && Number.isSafeInteger(saved.expiresAt)) {
-              current = { baseUrl, tenantId, email: saved.email, expiresAt: saved.expiresAt, token: saved.token };
-            }
-          } catch { /* An unreadable or obsolete cache supplies no identity. */ }
-        }
+          const saved: unknown = JSON.parse(safeStorage.decryptString(bytes));
+          if (record(saved) && saved.baseUrl === baseUrl && saved.tenantId === tenantId &&
+            typeof saved.email === 'string' && saved.email === normalizeEmail(saved.email) &&
+            typeof saved.token === 'string' && tokenPattern.test(saved.token) &&
+            typeof saved.expiresAt === 'number' && Number.isSafeInteger(saved.expiresAt)) {
+            current = { baseUrl, tenantId, email: saved.email, expiresAt: saved.expiresAt, token: saved.token };
+          }
+        } catch { /* An unreadable or obsolete cache supplies no identity. */ }
       }
       loaded = true;
     }

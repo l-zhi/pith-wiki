@@ -22,6 +22,10 @@ import { validateMarkdownExport, writeMarkdownExport, validateFileExport, writeF
 import type { MarkdownExportResult } from '../shared/export.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const rendererFile = path.join(__dirname, '../renderer/index.html');
+const devRendererUrl = app.isPackaged ? undefined : process.env.ELECTRON_RENDERER_URL;
+const rendererDocument = new URL(devRendererUrl || pathToFileURL(rendererFile)).href.split('#')[0];
+const accountTenant = 'pith';
 
 // Keep the existing browser storage location when changing the display name.
 // The OS/Dock name is supplied separately by the native application bundle.
@@ -108,7 +112,7 @@ function spawnEngine(): void {
   // ~/.pith-wiki-dev，与 CLI 的 tsx dev 入口同语义（见根 src/paths.ts）。Engine 是
   // 打包后的 .js 入口，核心层的 isDevEntrypoint 判不出来，只能在 spawn 处注入。
   // 用户显式设置的 PITH_WIKI_HOME 永远优先。
-  const isDev = Boolean(process.env.ELECTRON_RENDERER_URL);
+  const isDev = Boolean(devRendererUrl);
   const env: Record<string, string> = { ...process.env } as Record<string, string>;
   delete env.PITH_WIKI_RECOVERY_COPY; // Recovery is owned by its separate window.
   // App-owned executable path; never resolve an OCR command from a user skill or PATH.
@@ -166,7 +170,6 @@ function createWindow(): void {
     ...(iconPath ? { icon: iconPath } : {}),
     webPreferences: {
       preload: path.join(__dirname, '../preload/index.mjs'),
-      additionalArguments: app.isPackaged ? [] : ['--pith-email-test'],
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: false,
@@ -183,10 +186,10 @@ function createWindow(): void {
     void recovery?.close();
   });
 
-  if (process.env.ELECTRON_RENDERER_URL) {
-    void win.loadURL(process.env.ELECTRON_RENDERER_URL);
+  if (devRendererUrl) {
+    void win.loadURL(devRendererUrl);
   } else {
-    void win.loadFile(path.join(__dirname, '../renderer/index.html'));
+    void win.loadFile(rendererFile);
   }
 }
 
@@ -247,19 +250,16 @@ app.whenReady().then(() => {
   }
   const mainFrame = (event: { sender: Electron.WebContents; senderFrame: Electron.WebFrameMain | null }) =>
     !!win && !win.isDestroyed() && event.sender === win.webContents && event.senderFrame === win.webContents.mainFrame && !isQuitting;
-  // The supplied tenant is for test accounts. Packaged releases require a production tenant.
   let emailAccount: ReturnType<typeof createEmailAccount> | undefined;
   ipcMain.handle('account.request', async (event, action: unknown, ...args: unknown[]) => {
-    const renderer = process.env.ELECTRON_RENDERER_URL ?? pathToFileURL(path.join(__dirname, '../renderer/index.html')).href;
-    if (app.isPackaged || !mainFrame(event) || !event.senderFrame ||
-        event.senderFrame.url.split('#')[0] !== new URL(renderer).href.split('#')[0]) {
+    if (!mainFrame(event) || !event.senderFrame || event.senderFrame.url.split('#')[0] !== rendererDocument) {
       return { ok: false, error: 'account_unavailable' };
     }
     try {
       emailAccount ??= createEmailAccount({
-        tenantId: 'pith-test',
+        tenantId: accountTenant,
         baseUrl: 'https://cloudbase-4gb36ptu13ae704a-1255367299.ap-shanghai.app.tcloudbase.com/v1/auth',
-        storePath: path.join(userDataPath, 'accounts', 'pith-test.session'),
+        storePath: path.join(userDataPath, 'accounts', accountTenant + '.session'),
         safeStorage,
       });
       if (action === 'status' && !args.length) return { ok: true, data: emailAccount.status() };
@@ -283,7 +283,7 @@ app.whenReady().then(() => {
     openingRecovery = true;
     try {
       const reader = new RecoveryWindow(directory, { engine: path.join(__dirname, 'engine.js'), preload: path.join(__dirname, '../preload/index.mjs'),
-        renderer: path.join(__dirname, '../renderer/index.html'), devUrl: process.env.ELECTRON_RENDERER_URL }, () => { if (recovery === reader) recovery = null; });
+        renderer: rendererFile, devUrl: devRendererUrl }, () => { if (recovery === reader) recovery = null; });
       recovery = reader; await reader.open(); return { ok: true };
     } finally { openingRecovery = false; }
   });

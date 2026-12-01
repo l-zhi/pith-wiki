@@ -12,7 +12,8 @@ export function installAccountFixture() {
     const url = new URL(resource instanceof Request ? resource.url : resource);
     const body = JSON.parse(String(init?.body));
     assert.equal(init?.method, 'POST');
-    assert.equal(body.tenant_id, 'pith-test');
+    assert.equal(url.origin, 'https://cloudbase-4gb36ptu13ae704a-1255367299.ap-shanghai.app.tcloudbase.com');
+    assert.equal(body.tenant_id, 'pith');
     if (url.pathname === '/v1/auth/logout') return new Response(null, { status: 204 });
     assert.equal(body.email, email);
     if (url.pathname === '/v1/auth/code') {
@@ -23,7 +24,7 @@ export function installAccountFixture() {
     }
     assert.equal(url.pathname, '/v1/auth/login');
     if (body.code !== code) return Response.json({ error: 'invalid_code' }, { status: 400 });
-    return Response.json({ user: { id: 'fixture', email, tenant_id: 'pith-test' }, access_token: 'x'.repeat(43), expires_in: 604800 });
+    return Response.json({ user: { id: 'fixture', email, tenant_id: 'pith' }, access_token: 'x'.repeat(43), expires_in: 604800 });
   };
 }
 

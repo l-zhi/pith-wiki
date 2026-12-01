@@ -24,6 +24,14 @@ function setup() {
 }
 
 describe('main-owned email accounts', () => {
+  it('opens a local profile without consulting the keychain when the tenant has no session', () => {
+    const { options } = setup();
+    fs.writeFileSync(path.join(dir, 'pith-test.session'), 'old test session');
+    expect(createEmailAccount({ ...options, tenantId: 'pith', storePath: path.join(dir, 'pith.session') }).status()).toBeNull();
+    expect(options.safeStorage.isEncryptionAvailable).not.toHaveBeenCalled();
+    expect(fs.readFileSync(path.join(dir, 'pith-test.session'), 'utf8')).toBe('old test session');
+  });
+
   it('normalizes the address, preserves leading zeros, and returns the display DTO', async () => {
     const { app, transport, options } = setup();
     transport.mockResolvedValueOnce(Response.json({ expires_in: 300 }, { status: 202 })).mockResolvedValueOnce(success());

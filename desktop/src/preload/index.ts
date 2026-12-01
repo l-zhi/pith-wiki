@@ -14,8 +14,9 @@ async function accountRequest<T>(action: string, ...args: string[]): Promise<T> 
   return result.data;
 }
 
+const recoveryWindow = process.argv.includes('--pith-recovery-window');
 const emailAccount: EmailAccountAPI = {
-  available: process.argv.includes('--pith-email-test') && !process.argv.includes('--pith-recovery-window'),
+  available: !recoveryWindow,
   status: () => accountRequest('status'),
   sendCode: email => accountRequest('sendCode', email),
   login: (email, code) => accountRequest('login', email, code),
@@ -24,7 +25,7 @@ const emailAccount: EmailAccountAPI = {
 
 contextBridge.exposeInMainWorld('pith', {
   emailAccount,
-  recoveryWindow: process.argv.includes('--pith-recovery-window'),
+  recoveryWindow,
   openRecovery: (directory: string) => ipcRenderer.invoke('recovery.open', directory) as Promise<{ ok: boolean }>,
   post: (msg: unknown) => ipcRenderer.send('bridge', msg),
   onMessage: (cb: (msg: unknown) => void) => {
