@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { ipcMain, type WebContents } from 'electron';
 import type { BridgeMessage } from '../src/shared/protocol.js';
-import { checkEmailSignIn } from './email-account-native.js';
+import { checkEmailSignIn, showsBrandAvatars } from './email-account-native.js';
 
 /** Save through the production UI and Engine, then inspect in a second app process. */
 export async function checkSettings(probe: { root: string; verify: boolean; contents: WebContents; js: (code: string) => Promise<any>;
@@ -67,9 +67,9 @@ export async function checkSettings(probe: { root: string; verify: boolean; cont
       ['Inspect data', 'Create backup', 'Restore backup']);
   };
   await until(() => js(`!!(${select('Chat provider')})`), 'Model settings');
+  await until(() => showsBrandAvatars(js), 'Local profile and sidebar show the Pith icon');
   if (verify) {
     assert.equal(await js("document.querySelector('.sidebar-settings').textContent.includes('本地昵称 · Review')"), true);
-    assert.equal(await js("document.querySelector('.local-avatar').textContent"), '📚');
     assert.equal(await js("document.documentElement.dataset.theme"), 'light');
     assert.equal(await js("getComputedStyle(document.documentElement).getPropertyValue('--accent').trim()"), '#e11d2a');
     assert.equal(await js("document.querySelector('.local-profile-display').textContent"), '本地昵称 · Review');
@@ -100,9 +100,6 @@ export async function checkSettings(probe: { root: string; verify: boolean; cont
   await js(`document.querySelector('input[aria-label="Display name"]').focus()`); await press('Enter', 13);
   await until(() => js("document.querySelector('.sidebar-settings').textContent.includes('本地昵称 · Review')"), 'Name saved after retry');
   await until(() => js("document.activeElement===document.querySelector('.local-profile-edit')"), 'Name editor restores focus after saving');
-  await js(`document.querySelector('[aria-label="Change avatar"]').focus()`); await press('Enter', 13);
-  await js(`document.querySelector('[aria-label="Choose avatar 📚"]').focus()`); await press('Enter', 13);
-  await until(() => js("document.querySelector('.local-avatar').textContent==='📚'"), 'Chosen avatar displayed');
   await checkEmailSignIn({ js, button, until, reload: () => new Promise<void>(resolve => {
     probe.contents.once('did-finish-load', () => resolve());
     probe.contents.reload();
