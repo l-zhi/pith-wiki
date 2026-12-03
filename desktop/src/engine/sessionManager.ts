@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { noTelemetry, type Telemetry } from '@core/telemetry.js';
+import { MAX_CHAT_IMAGES, readChatImagePart, type ChatImage } from '@core/llm/chatImages.js';
 import { parseSourceAnchor } from '@core/wiki/sourceAnchor.js';
 import { SourceAccessDeniedError, type SessionSourceAccess, type SourceReference } from '@core/wiki/sourceAccess.js';
 import { sessionSourceReferences, sessionWrittenFiles } from './sessionSourceAccess.js';
@@ -38,6 +39,7 @@ export interface AgentLike {
     opts: {
       signal?: AbortSignal;
       scope?: ScopeDTO;
+      images?: ChatImage[];
       events?: {
         onThinking?: (e: { text: string; source: string }) => void;
         onAssistantText?: (e: { text: string; final: boolean }) => void;
@@ -393,10 +395,10 @@ export class SessionManager {
    * 返回本轮的错误（若有）——回合内的失败被 send 内部吞掉转成 turnDone 事件，
    * 这里把它一并回传，供定时任务等非交互调用方判定 run 状态。
    */
-  send(sessionId: string, text: string, scope?: ScopeDTO, signal?: AbortSignal): Promise<{ error?: string }> {
+  send(sessionId: string, text: string, scope?: ScopeDTO, signal?: AbortSignal, images?: ChatImage[]): Promise<{ error?: string }> {
     if (this.stopping) return Promise.reject(new Error('engine is stopping'));
     const span = this.telemetry.start('session.turn', { sessionId });
-    const turn = span.within(() => this.sendTurn(sessionId, text, scope, signal));
+    const turn = span.within(() => this.sendTurn(sessionId, text, scope, signal, images));
     void turn.then(result => span.end(result.error === 'cancelled' ? 'cancelled' : result.error ? 'error' : 'ok'), () => span.end(signal?.aborted ? 'cancelled' : 'error'));
     this.activeTurns.add(turn);
     void turn.then(() => this.activeTurns.delete(turn), () => this.activeTurns.delete(turn));
@@ -404,9 +406,9 @@ export class SessionManager {
   }
 
   /** Synchronous admission check lets IPC acknowledge only an accepted turn. */
-  startTurn(sessionId: string, text: string, scope?: ScopeDTO): void {
+  startTurn(sessionId: string, text: string, scope?: ScopeDTO, images?: ChatImage[]): void {
     this.requireWritableLive(sessionId);
-    void this.send(sessionId, text, scope).catch((error: Error) => {
+    void this.send(sessionId, text, scope, undefined, images).catch((error: Error) => {
       this.emit({ kind: 'session.turnDone', sessionId, error: error.message });
     });
   }
@@ -421,11 +423,11 @@ export class SessionManager {
     return l;
   }
 
-  private async sendTurn(sessionId: string, text: string, scope?: ScopeDTO, signal?: AbortSignal): Promise<{ error?: string }> {
+  private async sendTurn(sessionId: string, text: string, scope?: ScopeDTO, signal?: AbortSignal, images?: ChatImage[]): Promise<{ error?: string }> {
     const l = this.requireWritableLive(sessionId);
 
     if (l.meta.title === NEW_TITLE) {
-      const title = text.replace(/\s+/g, ' ').trim().slice(0, 48) || NEW_TITLE;
+      const title = text.replace(/\s+/g, ' ').trim().slice(0, 48) || (images?.length ? '图片' : NEW_TITLE);
       try {
         this.store.updateMeta(sessionId, { title }, l.revision);
         l.revision = this.store.load(sessionId)!.revision;
@@ -446,6 +448,7 @@ export class SessionManager {
       signal?.throwIfAborted();
       await l.agent.send(text, {
         signal: l.abort.signal,
+        ...(images?.length ? { images } : {}),
         scope:
           scope && (scope.collections.length || scope.folders.length || scope.entryIds.length || scope.wikiPaths?.length || scope.sourceJobIds?.length)
             ? scope
@@ -773,7 +776,9 @@ export function deriveDisplay(messages: unknown[]): DisplayItem[] {
     if (!isRecord(m)) continue;
     const msg = m;
     if (msg.role === 'user') {
-      out.push({ role: 'user', text: displayText(msg.content) });
+      const images: ChatImage[] = [];
+      const text = displayText(msg.content, images);
+      out.push({ role: 'user', text, ...(images.length ? { images } : {}) });
       turnCited = new Map();
       turnBrowsed = new Map();
     } else if (msg.role === 'tool') {
@@ -811,11 +816,18 @@ export function deriveDisplay(messages: unknown[]): DisplayItem[] {
   return out;
 }
 
-function displayText(content: unknown): string {
+function displayText(content: unknown, images?: ChatImage[]): string {
   if (typeof content === 'string') return content;
   if (!Array.isArray(content)) return '';
-  return content.filter(isRecord).map(part => typeof part.text === 'string' ? part.text
-    : part.type === 'image_url' || part.type === 'image' ? '[图片]' : '[暂不支持的内容，原始记录已保留]').join('\n');
+  return content.filter(isRecord).flatMap(part => {
+    if (typeof part.text === 'string') return [part.text];
+    if (part.type === 'image_url' || part.type === 'image') {
+      const image = images && images.length < MAX_CHAT_IMAGES ? readChatImagePart(part) : undefined;
+      if (image && images) { images.push(image); return []; }
+      return ['[图片]'];
+    }
+    return ['[暂不支持的内容，原始记录已保留]'];
+  }).join('\n');
 }
 
 function truncate(s: string, max: number): string {

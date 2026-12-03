@@ -13,8 +13,8 @@ import {
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { SidebarItem } from '../ds';
-import { LogoLockup } from '../Logo';
-import { emailAvatar, useStore } from '../store';
+import { LogoLockup, LogoMark } from '../Logo';
+import { useStore } from '../store';
 import { CreateWiki } from './CreateWiki';
 
 /**
@@ -64,7 +64,7 @@ export function Sidebar() {
     >
       {/* 红绿灯区域（hiddenInset 时由系统绘制）+ 品牌 */}
       <div className="titlebar-drag sidebar-titlebar">
-        <span className="sidebar-brand"><LogoLockup size={20} variant="simple" fontSize={16} gap={6} /></span>
+        <span className="sidebar-brand"><LogoLockup size={20} fontSize={16} gap={6} /></span>
         <button type="button" className="lb-icon global-search-trigger" aria-label="搜索全部资料" title="搜索全部资料" aria-haspopup="dialog" aria-expanded={searchOpen}
           onClick={() => openLibrarySearch()}><Search size={17} /></button>
       </div>
@@ -157,21 +157,7 @@ export function Sidebar() {
             textAlign: 'left',
           }}
         >
-          <span
-            style={{
-              display: 'inline-flex',
-              width: 26,
-              height: 26,
-              borderRadius: '50%',
-              alignItems: 'center',
-              justifyContent: 'center',
-              background: 'var(--accent-soft)',
-              color: 'var(--text-primary)',
-              flex: 'none',
-            }}
-          >
-            <span aria-hidden="true">{account ? emailAvatar(account.email) : localProfile.avatar}</span>
-          </span>
+          <LogoMark size={26} decorative />
           <span style={{ flex: 1, minWidth: 0 }}>
             <span title={account?.email} style={{ display: 'block', fontSize: 'var(--text-subhead)', fontWeight: 600, color: 'var(--text-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
               {account?.email || localProfile.name || t('localPreferences.defaultName')}

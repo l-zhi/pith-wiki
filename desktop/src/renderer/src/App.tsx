@@ -42,23 +42,21 @@ export function App() {
     return () => window.clearTimeout(timeout);
   }, [emailAccount]);
 
-  // 主题：auto 跟随系统（设计稿 App.jsx 同款逻辑）
-  React.useEffect(() => {
+  // 主窗口同步原生边框。副本窗口继承应用外观，无需独立保存偏好。
+  React.useLayoutEffect(() => {
     const root = document.documentElement;
-    const apply = () => {
-      if (theme === 'auto') {
-        const dark = window.matchMedia('(prefers-color-scheme: dark)').matches;
-        root.setAttribute('data-theme', dark ? 'dark' : 'light');
-      } else {
-        root.setAttribute('data-theme', theme);
+    if (!window.pith.recoveryWindow) {
+      window.pith.setNativeTheme(theme === 'auto' ? 'system' : theme);
+      if (theme !== 'auto') {
+        root.dataset.theme = theme;
+        return;
       }
-    };
-    apply();
-    if (theme === 'auto') {
-      const mq = window.matchMedia('(prefers-color-scheme: dark)');
-      mq.addEventListener('change', apply);
-      return () => mq.removeEventListener('change', apply);
     }
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const apply = () => { root.dataset.theme = mq.matches ? 'dark' : 'light'; };
+    apply();
+    mq.addEventListener('change', apply);
+    return () => mq.removeEventListener('change', apply);
   }, [theme]);
 
   // 队列状态由 Engine 的 queue.update 事件推送（见 store.handleEvent）；

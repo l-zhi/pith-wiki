@@ -2,7 +2,7 @@
  * Electron main —— 哑壳（ADR-0006）：窗口管理 + spawn Engine + envelope 转发。
  * 不解析任何 EngineBridge payload；renderer ↔ Engine 的消息原样穿透。
  */
-import { app, autoUpdater as nativeUpdater, BrowserWindow, dialog, ipcMain, Notification, safeStorage, shell, utilityProcess, type UtilityProcess } from 'electron';
+import { app, autoUpdater as nativeUpdater, BrowserWindow, dialog, ipcMain, nativeTheme, Notification, safeStorage, shell, utilityProcess, type UtilityProcess } from 'electron';
 import { createEmailAccount } from './emailAccount.js';
 import { TaskNotifications } from './taskNotifications.js';
 import { RecoveryWindow } from './recoveryWindow.js';
@@ -87,7 +87,7 @@ function sendToRenderer(msg: unknown): void {
 /**
  * 品牌图标（脉络/橘络）。dev（未打包）下 dock 默认是 Electron 图标，必须运行时
  * app.dock.setIcon 才会变；打包后由 extraResources 落到 process.resourcesPath。
- * 母版见 resources/icon.svg，PNG 由它栅格化。
+ * 母版见 src/renderer/icon.svg，PNG 由它栅格化。
  */
 function resolveIconPath(): string | null {
   const candidates = [
@@ -166,7 +166,7 @@ function createWindow(): void {
     // macOS：隐藏标题栏，红绿灯悬浮在玻璃侧边栏上（设计稿 Sidebar 顶部布局）
     titleBarStyle: 'hiddenInset',
     trafficLightPosition: { x: 14, y: 19 },
-    backgroundColor: '#f5f5f7',
+    backgroundColor: '#181818',
     ...(iconPath ? { icon: iconPath } : {}),
     webPreferences: {
       preload: path.join(__dirname, '../preload/index.mjs'),
@@ -250,6 +250,10 @@ app.whenReady().then(() => {
   }
   const mainFrame = (event: { sender: Electron.WebContents; senderFrame: Electron.WebFrameMain | null }) =>
     !!win && !win.isDestroyed() && event.sender === win.webContents && event.senderFrame === win.webContents.mainFrame && !isQuitting;
+  ipcMain.on('appearance.setNativeTheme', (event, source: unknown) => {
+    if (!mainFrame(event) || event.senderFrame?.url.split('#')[0] !== rendererDocument) return;
+    if (source === 'dark' || source === 'light' || source === 'system') nativeTheme.themeSource = source;
+  });
   let emailAccount: ReturnType<typeof createEmailAccount> | undefined;
   ipcMain.handle('account.request', async (event, action: unknown, ...args: unknown[]) => {
     if (!mainFrame(event) || !event.senderFrame || event.senderFrame.url.split('#')[0] !== rendererDocument) {

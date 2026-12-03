@@ -11,6 +11,26 @@ beforeAll(() => vi.stubGlobal('localStorage', { getItem: () => null }));
 afterAll(() => vi.unstubAllGlobals());
 beforeEach(() => { request.mockReset(); });
 
+it('loads the existing local nickname independently of the old avatar preference', async () => {
+  vi.resetModules();
+  const saved = new Map([['pith-local-profile', '{"name":"Existing nickname","avatar":"🌱"}']]);
+  vi.stubGlobal('localStorage', {
+    getItem: (key: string) => saved.get(key) ?? null,
+    setItem: (key: string, value: string) => saved.set(key, value),
+  });
+  try {
+    const { useStore } = await import('../desktop/src/renderer/src/store');
+    expect(useStore.getState().localProfile).toEqual({ name: 'Existing nickname' });
+    useStore.getState().saveLocalProfile({ name: '  Updated nickname  ' });
+    vi.resetModules();
+    const { useStore: reloadedStore } = await import('../desktop/src/renderer/src/store');
+    expect(reloadedStore.getState().localProfile).toEqual({ name: 'Updated nickname' });
+  } finally {
+    vi.resetModules();
+    vi.stubGlobal('localStorage', { getItem: () => null });
+  }
+});
+
 const settings = (revision = 'old'): SettingsDTO => ({
   revision, activeProvider: 'api', hydrationProvider: '', reviewProvider: '', providers: [{
     name: 'api', kind: 'openai', baseURL: 'https://example.test', model: 'test',

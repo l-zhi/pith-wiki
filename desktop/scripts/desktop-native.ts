@@ -55,6 +55,7 @@ async function main() {
       register.call(ipcMain, channel, listener);
     };
     if (writeSettings) installAccountFixture();
+    nativeTheme.themeSource = 'light';
     await import(pathToFileURL(path.join(root, 'desktop/out/main/index.js')).href);
     await app.whenReady();
     await until(async () => BrowserWindow.getAllWindows().length === 1, 'Main window');
@@ -87,6 +88,15 @@ async function main() {
     };
     const taskCard = (title: string) => `Array.from(document.querySelectorAll('.pith-schedule span')).find(e=>e.textContent===${JSON.stringify(title)}).parentElement.parentElement.parentElement.parentElement`;
     const visualAt = process.argv.indexOf('--visual-output');
+    if (visualAt >= 0 || writeConnections) {
+      // These fixtures exercise both palettes by changing the system setting.
+      await until(() => js("!!document.querySelector('aside')"), 'Renderer ready for appearance fixture');
+      await js("localStorage.setItem('pith-theme', 'auto')");
+      const loaded = new Promise<void>(resolve => contents.once('did-finish-load', () => resolve()));
+      contents.reload();
+      await loaded;
+      await until(async () => nativeTheme.themeSource === 'system', 'Automatic appearance fixture applied');
+    }
     if (visualAt >= 0) {
       await checkVisualLayout({ directory: process.argv[visualAt + 1], window, js, press, until });
       finish('production layout captures and viewport checks completed with read-only fixtures.'); return;
@@ -282,6 +292,11 @@ async function main() {
       assert.equal(await js("document.activeElement===document.querySelector('[aria-label=当前文件夹内容] button')"), true, 'Folder navigation keeps keyboard focus in contents');
     };
     await until(() => js("!!document.querySelector('#onboarding-title')"), 'Optional model setup');
+    assert.equal(await js("localStorage.getItem('pith-theme')"), null, 'Fresh profile has no saved theme');
+    assert.equal(await js("document.documentElement.dataset.theme"), 'dark', 'Fresh profile defaults to dark on a light system');
+    await until(async () => nativeTheme.themeSource === 'dark' && nativeTheme.shouldUseDarkColors, 'Fresh dark profile uses the native dark window frame');
+    assert.equal(await js("getComputedStyle(document.body).backgroundColor"), 'rgb(24, 24, 24)', 'Charcoal canvas');
+    assert.equal(await js("getComputedStyle(document.querySelector('aside')).backgroundColor"), 'rgb(30, 30, 30)', 'Charcoal sidebar');
     // A second actual Engine must fail before loading services, even though the
     // first host has automatic processing disabled and no model credentials.
     const competingEnv = { ...process.env };
@@ -329,6 +344,16 @@ async function main() {
     await until(() => js("!!document.querySelector('select[aria-label=\"Chat provider\"]')"), 'Chat configuration action opens actual settings');
     assert.equal(await js("document.querySelector('.settings-categories [data-section=models]').getAttribute('aria-current')"), 'page');
     assert.equal(await js("document.querySelector('select[aria-label=\"Chat provider\"]').closest('.settings-panel').hidden"), false);
+    await js("document.querySelector('.settings-categories [data-section=general]').click()");
+    const themeButton = (name: string) => `Array.from(document.querySelectorAll('.settings-panel:not([hidden]) button[aria-pressed]')).find(e=>e.textContent===${JSON.stringify(name)})`;
+    await until(() => js(`(${themeButton('Dark')})?.getAttribute('aria-pressed')==='true'`), 'Dark is selected by default');
+    await js(`(${themeButton('Light')}).click()`);
+    await until(() => js("document.documentElement.dataset.theme==='light'"), 'Manual light theme');
+    await until(async () => nativeTheme.themeSource === 'light', 'Manual light theme changes the native frame');
+    assert.equal(await js("localStorage.getItem('pith-theme')"), 'light');
+    await js(`(${themeButton('Auto')}).click()`);
+    await until(() => js("localStorage.getItem('pith-theme')==='auto'"), 'Automatic theme is saved');
+    await until(async () => nativeTheme.themeSource === 'system', 'Auto releases the native theme override');
     await openSourceFolder();
     assert.equal(await js("!!document.querySelector('#onboarding-title')"), false);
     await js("document.querySelector('.lb-items button').click()");
@@ -516,6 +541,7 @@ async function main() {
     assert.equal(mentionReply.ok, true);
     assert.deepEqual(mentionReply.data.root.dirs['graph-samples'].entries.filter((entry: { id: string }) => entry.id === 'duplicate')
       .map((entry: { wikiPath: string }) => entry.wikiPath).sort(), ['graph-samples/z-first.md', 'graph-samples/z-second.md']);
+    await until(async () => nativeTheme.themeSource === 'system', 'Automatic native theme restored after reload');
     nativeTheme.themeSource = 'light';
     // The normal graph has no persistent controls or instruction overlay.
     await js("Array.from(document.querySelectorAll('aside button')).find(e=>/^(图谱|Graph)/.test(e.textContent)).click()");
@@ -523,7 +549,7 @@ async function main() {
     assert.equal(await js("document.querySelectorAll('.pith-graph .pith-toolbar button,.pith-graph .pith-toolbar input').length"), 0, 'Graph toolbar only contains title and counts');
     assert.equal(await js("!!document.querySelector('.graph-interaction-hint')"), false, 'No persistent interaction hint');
     // OS preference changes must update a mounted graph, including its legend.
-    assert.equal(await js("localStorage.getItem('pith-theme') || 'auto'"), 'auto');
+    assert.equal(await js("localStorage.getItem('pith-theme')"), 'auto');
     const graphColor = () => js("(()=>{const b=Array.from(document.querySelectorAll('.graph-legend-item')).find(e=>e.textContent.startsWith('graph-samples'));return b ? getComputedStyle(b.querySelector('.graph-legend-dot')).backgroundColor : ''})()");
     await until(async () => await graphColor() === 'rgb(234, 160, 166)', 'Light graph palette');
     nativeTheme.themeSource = 'dark';
@@ -944,6 +970,11 @@ async function main() {
     assert(recovery);
     const recoveryJs = (code: string) => recovery.webContents.executeJavaScript(code);
     await until(() => recoveryJs("!!document.querySelector('aside')?.textContent.includes('Legacy note')"), 'Recovery data');
+    nativeTheme.themeSource = 'light';
+    await until(() => recoveryJs("document.documentElement.dataset.theme==='light'"), 'Recovery uses native light appearance');
+    nativeTheme.themeSource = 'dark';
+    await until(() => recoveryJs("document.documentElement.dataset.theme==='dark'"), 'Recovery uses native dark appearance');
+    nativeTheme.themeSource = 'system';
     assert.equal(await recoveryJs("document.querySelectorAll('nav button[aria-pressed=true]').length"), 1);
     assert.equal(await has('.lb-items', 'Main library'), true);
     assert.equal(await recoveryJs("document.body.textContent.includes('Main library')"), false);

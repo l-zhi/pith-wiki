@@ -1,13 +1,33 @@
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { expect, it, vi } from 'vitest';
+import pithIcon from '../src/renderer/icon.svg?url';
 const fixture = vi.hoisted(() => ({ state: {} as Record<string, unknown> }));
 vi.mock('../src/renderer/src/store', () => ({ useStore: (selector: (state: Record<string, unknown>) => unknown) => selector(fixture.state) }));
 vi.mock('../src/renderer/src/bridge', () => ({ bridge: { request: vi.fn() } }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('../src/renderer/src/i18n', () => ({ default: { t: (key: string) => key } }));
 import { Dashboard } from '../src/renderer/src/views/Dashboard';
+import { LocalProfileSettings } from '../src/renderer/src/views/LocalProfileSettings';
 import { MiddleColumn } from '../src/renderer/src/views/MiddleColumn';
+import { Sidebar } from '../src/renderer/src/views/Sidebar';
+
+it.each([null, { email: '9tester@example.test', expiresAt: Number.MAX_SAFE_INTEGER }])(
+  'shares the app icon across the sidebar brand and both profile surfaces with account state %j',
+  emailAccount => {
+    fixture.state = { nav: 'settings', collections: [], emailAccount, localProfile: { name: 'Local nickname' } };
+    const html = renderToStaticMarkup(<><Sidebar /><LocalProfileSettings /></>);
+    const icons = html.match(/<img [^>]*>/g) ?? [];
+    expect(icons).toHaveLength(3);
+    icons.forEach(icon => {
+      expect(icon).toContain(`src="${pithIcon}"`);
+      expect(icon).toContain('alt=""');
+    });
+    const name = emailAccount?.email ?? 'Local nickname';
+    expect(html.split(`>${name}<`)).toHaveLength(3);
+    expect(html).not.toContain('localPreferences.changeAvatar');
+  },
+);
 
 it('bounds the actual dashboard DOM while retaining the complete task count and page access', () => {
   fixture.state = { queue: { canControl: true, workerMode: 'self', jobs: Array.from({ length: 2775 }, (_, i) =>

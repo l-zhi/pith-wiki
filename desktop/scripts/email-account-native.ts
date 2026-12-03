@@ -4,6 +4,16 @@ import { safeStorage } from 'electron';
 const email = 'reader@example.test';
 const code = '000042';
 
+export function showsBrandAvatars(js: (code: string) => Promise<any>): Promise<boolean> {
+  return js(`(() => {
+    const brand = document.querySelector('.sidebar-brand img');
+    return !!brand?.naturalWidth && ['.profile-identity img', '.sidebar-settings img'].every(selector => {
+      const avatar = document.querySelector(selector);
+      return !!avatar?.naturalWidth && avatar.currentSrc === brand.currentSrc;
+    });
+  })()`);
+}
+
 /** Keep the real preload, IPC and main service, replacing only mail delivery and the OS keychain. */
 export function installAccountFixture() {
   Object.defineProperty(safeStorage, 'isEncryptionAvailable', { value: () => false });
@@ -81,14 +91,16 @@ export async function checkEmailSignIn(probe: {
   await fill(codeField, code);
   await button('Verify and sign in');
   await until(() => showsIdentity(email), 'Verified email replaces local identity in profile and sidebar');
+  await until(() => showsBrandAvatars(js), 'Signed-in profile and sidebar show the Pith icon');
   assert.equal(await exists(codeField), false);
   assert.equal(await showsIdentity(localName), false);
   await probe.reload();
   await until(() => js(`document.querySelector('.sidebar-settings')?.textContent.includes(${JSON.stringify(email)})`), 'Account restored on startup before opening settings');
   await js("document.querySelector('.sidebar-settings').click()");
   await until(() => showsIdentity(email), 'Profile also restores the signed-in identity');
+  await until(() => showsBrandAvatars(js), 'Signed-in avatars restore after reload');
   await button('Sign out');
   await until(() => showsIdentity(localName), 'Sign-out restores the saved local name in both places');
-  assert.equal(await js("document.querySelector('.local-avatar').textContent"), '📚');
+  await until(() => showsBrandAvatars(js), 'Both avatars show the Pith icon after sign-out');
   assert.equal(await exists(emailField), false);
 }
