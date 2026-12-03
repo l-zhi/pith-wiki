@@ -4,8 +4,18 @@ import type { Context, Message } from '@earendil-works/pi-ai';
 
 /** Conservative byte-based token estimate, including protocol/schema overhead.
  * This is a bound for admission, not provider billing or a tokenizer count. */
+// Encoded raster bytes count against the attachment limit, not the text budget.
+// Reserve input budget for each image independently of PNG/JPEG compression.
+const IMAGE_INPUT_RESERVE = 'x'.repeat(2048);
+function budgetMessage(message: Message) {
+  if (message.role !== 'user' || !Array.isArray(message.content)) return message;
+  return { ...message, content: message.content.map(block =>
+    block.type === 'image' ? { ...block, data: IMAGE_INPUT_RESERVE } : block) };
+}
+
 export function contextSize(context: Context): number {
-  return 256 + Buffer.byteLength(JSON.stringify(context), 'utf8') + context.messages.length * 64;
+  return 256 + Buffer.byteLength(JSON.stringify({ ...context, messages: context.messages.map(budgetMessage) }), 'utf8')
+    + context.messages.length * 64;
 }
 
 export class ContextBudgetError extends Error {
@@ -83,7 +93,7 @@ export class ConversationContext {
     // protocol allowance as contextSize. Avoid serializing every candidate tail.
     const tailSizes = new Array<number>(context.messages.length + 1).fill(0);
     for (let i = context.messages.length - 1; i >= 0; i--) {
-      tailSizes[i] = tailSizes[i + 1] + Buffer.byteLength(JSON.stringify(context.messages[i])) + 65;
+      tailSizes[i] = tailSizes[i + 1] + Buffer.byteLength(JSON.stringify(budgetMessage(context.messages[i]))) + 65;
       if (i % 128 === 0) await checkpoint();
     }
     let count = 0;
@@ -149,7 +159,9 @@ export class ConversationContext {
     };
     for (let index = start; index < count; index++) {
       const message = context.messages[index];
-      const source = (index > start ? '\n' : '') + JSON.stringify({ message: index + 1, role: message.role, content: message.content,
+      const content = Array.isArray(message.content) ? message.content.map(block =>
+        block.type === 'image' ? { type: 'text', text: '[图片附件见原会话]' } : block) : message.content;
+      const source = (index > start ? '\n' : '') + JSON.stringify({ message: index + 1, role: message.role, content,
         ...(message.role === 'assistant' ? { stopReason: message.stopReason, errorMessage: message.errorMessage } : {}),
         ...(message.role === 'toolResult' ? { toolCallId: message.toolCallId, toolName: message.toolName, isError: message.isError } : {}) });
       for (const point of source) {

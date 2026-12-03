@@ -1,3 +1,4 @@
+import type { ChatImage } from '../../../src/llm/chatImages.js';
 import type { TagReview, TagDecision } from '../../../src/wiki/tags.js';
 /**
  * EngineBridge —— renderer ↔ main ↔ Engine 三进程共享的类型化消息协议。
@@ -55,7 +56,7 @@ export interface EntryRefDTO {
 
 /** 会话恢复时回放给 UI 的展示条目（由持久化的 ChatMessage 派生）。 */
 export type DisplayItem =
-  | { role: 'user'; text: string }
+  | { role: 'user'; text: string; images?: ChatImage[] }
   | { role: 'assistant'; text: string; runtime?: SessionRuntime; refs?: EntryRefDTO[]; browsed?: EntryRefDTO[] }
   | { role: 'tool'; name: string; argsPreview: string; resultPreview: string };
 
@@ -545,6 +546,8 @@ export interface ScheduleSavePayload {
 }
 
 export interface BootstrapDTO {
+  /** Absent when the renderer is connected to an engine predating this field. */
+  chatImageMode?: 'vision' | 'ocr' | 'unsupported';
   /** Engine-only offline recovery rehearsal; no live profile is activated. */
   recoveryCopy?: string;
   /** Selected API has credentials configured; not a live connectivity or model-quality check. */
@@ -613,7 +616,7 @@ export type EngineRequest =
   | { kind: 'session.resume'; sessionId: string }
   | { kind: 'session.rename'; sessionId: string; title: string }
   | { kind: 'session.delete'; sessionId: string }
-  | { kind: 'session.send'; sessionId: string; text: string; scope?: ScopeDTO }
+  | { kind: 'session.send'; sessionId: string; text: string; scope?: ScopeDTO; images?: ChatImage[] }
   | { kind: 'session.reset'; sessionId: string }
   | { kind: 'session.digest'; sessionId: string; collection?: string }
   | { kind: 'session.abort'; sessionId: string }

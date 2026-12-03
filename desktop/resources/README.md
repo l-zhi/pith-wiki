@@ -5,12 +5,12 @@ pith 的应用图标:「脉络 / 橘络」分叉网(设计稿 LogoMark variant 6
 
 | 文件 | 用途 |
 |---|---|
-| `icon.svg` | 矢量母版(完整纤维网)。改图标改这里，其余从它重出。 |
+| `../src/renderer/icon.svg` | 完整纤维网的矢量母版。 |
+| `icon-small.svg` | macOS 安装图标的小尺寸源文件。 |
 | `icon.png` | 1024 栅格(透明圆角)。**运行时 dock 图标**(`main/index.ts` 的 `app.dock.setIcon`)。 |
 | `icon.icns` | macOS 打包图标。小尺寸(≤32)用简化版 variant 7、大尺寸用完整版(按设计稿尺寸规范)。 |
 
-渲染层 favicon 用简化版:`../src/renderer/favicon.svg`。
-应用内 React 组件见 `../src/renderer/src/Logo.tsx`(`LogoMark` / `LogoLockup`)。
+应用内品牌标识、头像、欢迎页和 favicon 共用 `icon.svg`。React 组件见 `../src/renderer/src/Logo.tsx`。
 
 ## dock 图标怎么生效
 
@@ -34,10 +34,10 @@ cd desktop/resources
 pad() { inner=$(awk "BEGIN{printf \"%d\", $1*0.805}");
   magick -background none -density 1100 "$2" -resize ${inner}x${inner} \
     -background none -gravity center -extent ${1}x${1} "$3"; }
-pad 1024 icon.svg icon.png
-# icns：小尺寸(≤32)用 favicon.svg(简化版)、大尺寸用 icon.svg，全部同样留白，
+pad 1024 ../src/renderer/icon.svg icon.png
+# icns：小尺寸(≤32)用 icon-small.svg、大尺寸用 ../src/renderer/icon.svg，全部同样留白，
 # 切 16/32/64/128/256/512/1024 档 → iconutil -c icns icon.iconset -o icon.icns
 ```
 
 > 注意：flatten 过的 SVG（无 `rotate(a cx cy)`）才能被 ImageMagick 正确栅格化——
-> magick 的 SVG 引擎不处理绕点旋转，几何已在 `icon.svg`/`favicon.svg` 里拍平成绝对坐标。
+> magick 的 SVG 引擎不处理绕点旋转，几何已在 `icon.svg` 和 `icon-small.svg` 中转换为绝对坐标。

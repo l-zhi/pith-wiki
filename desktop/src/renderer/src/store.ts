@@ -1,6 +1,7 @@
 import { documentMention } from './mentions';
 export { parseScopeFromText } from './mentions';
 import { create } from 'zustand';
+import type { ChatImage } from '../../../../src/llm/chatImages.js';
 import type {
   BootstrapDTO,
   CollectionInfo,
@@ -34,7 +35,7 @@ import i18n, { resolveLang, storedLangPref, type LangPref } from './i18n';
 /* ───────── chat item model ───────── */
 
 export type ChatItem =
-  | { id: string; kind: 'user'; text: string }
+  | { id: string; kind: 'user'; text: string; images?: ChatImage[] }
   | { id: string; kind: 'assistant'; text: string; runtime?: SessionRuntime; refs?: EntryRefDTO[]; browsed?: EntryRefDTO[] }
   | {
       id: string;
@@ -78,20 +79,14 @@ export type Nav =
   | 'schedule';
 export type Theme = 'light' | 'dark' | 'auto';
 export type SettingsSection = 'profile' | 'models' | 'general' | 'watch' | 'updates';
-export const LOCAL_AVATARS = ['✦', '🌱', '🐈', '📚', '🌊', '☕'] as const;
-export interface LocalProfile { name: string; avatar: string }
-export function emailAvatar(email: string): string {
-  return Array.from(email)[0].toUpperCase();
-}
-const defaultLocalProfile: LocalProfile = { name: '', avatar: LOCAL_AVATARS[0] };
+export interface LocalProfile { name: string }
 function readLocalProfile(): LocalProfile {
   try {
     const value = JSON.parse(localStorage.getItem('pith-local-profile') ?? 'null');
-    if (typeof value?.name === 'string' && value.name.length <= 30
-      && LOCAL_AVATARS.some(avatar => avatar === value.avatar))
-      return { name: value.name.trim(), avatar: value.avatar };
+    if (typeof value?.name === 'string' && value.name.length <= 30)
+      return { name: value.name.trim() };
   } catch { /* Invalid or unavailable preferences use the local defaults. */ }
-  return { ...defaultLocalProfile };
+  return { name: '' };
 }
 
 
@@ -195,7 +190,7 @@ interface PithStore {
   selectSessionRuntime(id: string): Promise<void>;
   renameSession(id: string, title: string): Promise<void>;
   deleteSession(id: string): Promise<void>;
-  send(text: string, scope?: ScopeDTO): Promise<void>;
+  send(text: string, scope?: ScopeDTO, images?: ChatImage[]): Promise<boolean>;
   abort(): void;
   answerApproval(approvalId: string, answer: 'yes' | 'no' | 'always'): void;
   resetSession(): Promise<void>;
@@ -268,13 +263,14 @@ export const useStore = create<PithStore>((set, get) => {
   const pushItem = (sessionId: string, item: ChatItem) =>
     patchChat(sessionId, (c) => ({ ...c, items: [...c.items, item] }));
 
+  const storedTheme = localStorage.getItem('pith-theme');
   return {
     boot: null,
     nav: 'chat',
     settingsSection: 'profile',
     settingsReturnNav: 'chat',
     onboardingDismissed: localStorage.getItem('pith-onboarding-dismissed') === '1',
-    theme: (localStorage.getItem('pith-theme') as Theme) || 'auto',
+    theme: storedTheme === 'light' || storedTheme === 'auto' ? storedTheme : 'dark',
     localProfile: readLocalProfile(),
     emailAccount: null,
     emailAccountLoad: 'idle',
@@ -326,9 +322,8 @@ export const useStore = create<PithStore>((set, get) => {
 
     saveLocalProfile(profile) {
       const name = profile.name.trim();
-      if (name.length > 30 || !LOCAL_AVATARS.some(avatar => avatar === profile.avatar))
-        throw new Error('Invalid local profile');
-      const localProfile = { name, avatar: profile.avatar };
+      if (name.length > 30) throw new Error('Invalid local profile');
+      const localProfile = { name };
       // Commit before updating the view; storage failure must not look saved.
       localStorage.setItem('pith-local-profile', JSON.stringify(localProfile));
       set({ localProfile });
@@ -619,7 +614,7 @@ export const useStore = create<PithStore>((set, get) => {
       if (generation !== runtimeGeneration || accessVersion !== (sessionAccessVersions.get(id) ?? 0)) return;
       const items: ChatItem[] = display.map((d) =>
         d.role === 'user'
-          ? { id: nid(), kind: 'user', text: d.text }
+          ? { id: nid(), kind: 'user', text: d.text, ...(d.images?.length ? { images: d.images } : {}) }
           : d.role === 'assistant'
             ? { id: nid(), kind: 'assistant', text: d.text, runtime: d.runtime, refs: d.refs, browsed: d.browsed }
             : {
@@ -694,19 +689,24 @@ export const useStore = create<PithStore>((set, get) => {
       if (next) await get().selectSession(next).catch(() => {});
     },
 
-    async send(text, scope) {
+    async send(text, scope, images) {
       const sessionId = get().activeSession;
-      if (!sessionId || get().chat[sessionId]?.readOnly || get().chat[sessionId]?.runtimeSelection) return;
+      if (!sessionId || get().chat[sessionId]?.busy || get().chat[sessionId]?.readOnly || get().chat[sessionId]?.runtimeSelection) return false;
       const current = sessionRequestCurrent(sessionId);
-      pushItem(sessionId, { id: nid(), kind: 'user', text });
+      const itemId = nid();
+      const attachments = images?.length ? { images } : {};
+      pushItem(sessionId, { id: itemId, kind: 'user', text, ...attachments });
       patchChat(sessionId, (c) => ({ ...c, busy: true, activity: null }));
       try {
-        await bridge.request({ kind: 'session.send', sessionId, text, scope });
+        await bridge.request({ kind: 'session.send', sessionId, text, scope, ...attachments });
         void get().refreshSessions().catch(() => {});
+        return true;
       } catch (error) {
-        if (!current()) return;
+        if (!current()) return false;
         patchChat(sessionId, c => ({ ...c, busy: false, loaded: false, activity: null,
-          items: [...c.items, { id: nid(), kind: 'error', text: (error as Error).message }] }));
+          items: [...(attachments.images ? c.items.filter(item => item.id !== itemId) : c.items),
+            { id: nid(), kind: 'error', text: (error as Error).message }] }));
+        return false;
       }
     },
 

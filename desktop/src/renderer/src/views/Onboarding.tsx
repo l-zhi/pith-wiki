@@ -6,7 +6,7 @@ import { LogoMark } from '../Logo';
 import { useStore } from '../store';
 
 const PRESETS: Record<string, { baseURL: string; model: string }> = {
-  deepseek: { baseURL: 'https://api.deepseek.com', model: 'deepseek-chat' },
+  deepseek: { baseURL: 'https://api.deepseek.com', model: 'deepseek-flash' },
   qwen: { baseURL: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'qwen-plus' },
   openai: { baseURL: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
   // 任意 OpenAI 兼容端点（如火山引擎 Ark / 自建推理）——baseURL/model 留空给用户填。
@@ -79,15 +79,7 @@ export function Onboarding() {
     >
       <Card container padding="0" style={{ width: 480, maxWidth: '100%', maxHeight: '100%', overflowY: 'auto' }}>
         <div style={{ padding: '32px 36px 0', textAlign: 'center' }}>
-          <LogoMark
-            size={56}
-            variant="full"
-            bg="#0e0e10"
-            ink="rgba(255,255,255,0.26)"
-            mk="#ff5247"
-            title="pith"
-            style={{ display: 'inline-block' }}
-          />
+          <LogoMark size={56} style={{ display: 'inline-block' }} />
           <h1 id="onboarding-title" style={{ margin: '16px 0 6px', fontSize: 'var(--text-title-2)', fontWeight: 700, letterSpacing: 'var(--tracking-tight)', color: 'var(--text-primary)' }}>
             {t('onboarding.welcome')}
           </h1>

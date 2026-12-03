@@ -20,6 +20,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { runSkillCommandProbe } from './skillCommandProbe.js';
 import { previewWatchFolder, mergeWatchDirectory, assertWatchFolderOverlap } from './watchFolders.js';
 import { imageTextConverter, sourceAvailabilityChecker, watchPlaceholderResolver, sourceBytesReader } from './imageText.js';
+import { isChatImage, MAX_CHAT_IMAGES } from '@core/llm/chatImages.js';
 import { retainedImagePath } from '@core/wiki/imageSource.js';
 import { WeReadClient, WEREAD_GATEWAY } from '@core/skills/weread.js';
 import { LarkClient, LarkError } from '@core/skills/lark.js';
@@ -77,6 +78,7 @@ import { listBundledSkills } from '@core/skills/bundled.js';
 import { LibraryService } from '@core/wiki/library.js';
 import { createHydrationService, type HydrationService } from '@core/wiki/hydration.js';
 import { buildConverterPipeline } from '@core/wiki/converters/index.js';
+import { EmptyConversionError } from '@core/wiki/converters/types.js';
 import { QueueStore, QueueLockedError } from '@core/wiki/queue/store.js';
 import { runQueue } from '@core/wiki/queue/runner.js';
 import { runWatcher, resolveWatchTarget, watchSubdirectoryFolders, type ResolvedWatchTarget, WatcherCloseError } from '@core/wiki/queue/watcher.js';
@@ -85,6 +87,7 @@ import { assertTaskAccess, readTaskDigest, readTaskImage } from './taskDashboard
 
 import {
   makeBridgeServer,
+  type BootstrapDTO,
   type BridgeMessage,
   type EngineRequest,
   type EntryDetail,
@@ -140,6 +143,7 @@ const transport: Transport = {
 /* ───────────────────────── services ───────────────────────── */
 
 interface Services {
+  chatImageMode: NonNullable<BootstrapDTO['chatImageMode']>;
   watchedSubdirectories: Map<string, string[]>;
   recovery?: Awaited<ReturnType<typeof openRecoveryCopy>>;
   mcpConnections: McpConnections;
@@ -235,10 +239,12 @@ async function initServices(): Promise<Services> {
     // 解析失败的 .md 不再静默消失——报到通知区，用户能看到「哪个文件、为什么没进库」。
     onWarn: (m) => emitNotice('warning', `library: ${m}`),
   });
+  const imageConverter = process.platform === 'darwin' && process.env.PITH_IMAGE_TEXT_HELPER
+    ? imageTextConverter(process.env.PITH_IMAGE_TEXT_HELPER) : undefined;
   const converters = buildConverterPipeline({
     wikiRoot: config.wikiRoot,
     cacheConverted: config.cacheConverted,
-    extras: process.platform === 'darwin' && process.env.PITH_IMAGE_TEXT_HELPER ? [imageTextConverter(process.env.PITH_IMAGE_TEXT_HELPER)] : [],
+    extras: imageConverter ? [imageConverter] : [],
   });
   const soul = recovery ? { content: '', sources: [] } : loadSoul({ soulFile: config.soulFile, workspaceRoot: config.workspaceRoot });
   const skillRegistry = await buildSkillRegistry({
@@ -372,6 +378,19 @@ async function initServices(): Promise<Services> {
           maxContextTokens: config.maxContextTokens,
           apiKey: config.apiKey || undefined,
           customEndpoint: piCoreRuntime.custom,
+          ...(imageConverter ? { recognizeImage: async (image, signal) => {
+            const ext = image.mimeType === 'image/png' ? 'png' : 'jpg';
+            try {
+              const { content } = await imageConverter.convert({
+                filePath: path.join(home, `chat-image.${ext}`),
+                bytes: Buffer.from(image.data, 'base64'),
+              }, { signal });
+              return content;
+            } catch (error) {
+              if (error instanceof EmptyConversionError) throw new Error('图片未识别到文字。请换一张清晰的截图，或改用支持图片的模型。');
+              throw error;
+            }
+          } } : {}),
           ...(securityHooks ? { security: securityHooks } : {}),
           buildScopePreamble: (question, scope) => buildScopePreamble(ctx, question, scope),
         });
@@ -416,6 +435,7 @@ async function initServices(): Promise<Services> {
 
   const watchTargets: ResolvedWatchTarget[] = [];
   const services: Services = {
+    chatImageMode: piCoreRuntime?.model.input.includes('image') ? 'vision' : piCoreRuntime && imageConverter ? 'ocr' : 'unsupported',
     watchedSubdirectories: new Map(),
     recovery,
     mcpConnections,
@@ -836,6 +856,7 @@ async function handle(req: EngineRequest): Promise<unknown> {
       }));
       return {
         ready: s.config.apiKey.length > 0,
+        chatImageMode: s.chatImageMode,
         // 委托型 CLI（claude-code/codex）没有 apiKey（走订阅），不该被当成"未配置"而弹引导页
         needsOnboarding: !s.recovery && s.config.apiKey.length === 0 && s.config.providerKind === 'openai',
         recoveryCopy: s.recovery?.directory,
@@ -866,7 +887,12 @@ async function handle(req: EngineRequest): Promise<unknown> {
       return requireSvc().sessions.delete(req.sessionId);
     case 'session.send': {
       const s = requireSvc();
-      s.sessions.startTurn(req.sessionId, req.text, req.scope);
+      if (req.images !== undefined && (!Array.isArray(req.images) || req.images.length > MAX_CHAT_IMAGES
+        || !Array.from(req.images).every(isChatImage))) {
+        throw new Error('图片附件无效。每条消息最多可发送 4 张 PNG 或 JPEG 图片。');
+      }
+      if (req.images?.length && s.chatImageMode === 'unsupported') throw new Error('当前模型无法读取图片。请选择支持图片的模型。');
+      s.sessions.startTurn(req.sessionId, req.text, req.scope, req.images);
       return { accepted: true };
     }
     case 'session.abort':

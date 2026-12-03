@@ -1,4 +1,5 @@
 /** renderer 侧的 window.pith 类型（preload contextBridge 暴露）。 */
+import type { NativeTheme } from 'electron';
 import type { AppUpdateAction, AppUpdateState } from '../shared/updates.js';
 import type { FileExportInput, OutputExportReference, MarkdownExportInput, MarkdownExportResult } from '../shared/export.js';
 
@@ -8,6 +9,7 @@ declare global {
   interface Window {
     pith: {
       recoveryWindow: boolean;
+      setNativeTheme(source: NativeTheme['themeSource']): void;
       emailAccount: EmailAccountAPI;
       openRecovery(directory: string): Promise<{ ok: boolean }>;
       post(msg: unknown): void;

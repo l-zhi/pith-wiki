@@ -1,9 +1,11 @@
 import type {
   AssistantMessage,
   Context as PiContext,
+  ImageContent,
   Message as PiMessage,
   TSchema,
   Tool as PiTool,
+  UserMessage,
 } from '@earendil-works/pi-ai';
 import type {
   ChatCompletionCreateParamsNonStreaming,
@@ -11,6 +13,10 @@ import type {
   ChatCompletionMessageToolCall,
   ChatCompletionTool,
 } from 'openai/resources/chat/completions';
+import { chatImageUrl, isChatImage, MAX_CHAT_IMAGES, readChatImagePart, type ChatImage } from './chatImages.js';
+
+/** Local OCR output retained alongside the original user message and images. */
+export type ImageUserMessage = UserMessage & { imageText?: string };
 
 /**
  * pith 的 OpenAI 形状消息 ↔ pi-ai 消息 的双向映射。
@@ -39,9 +45,10 @@ export function toPiTools(tools: ChatCompletionTool[] | undefined): PiTool[] | u
 export function textOf(content: ChatCompletionMessageParam['content']): string {
   if (typeof content === 'string') return content;
   if (!content) return '';
-  // pith 只产纯文本 content；数组形态兜底拼接 text 片段。
+  // Images have their own block; only join the text for text-only consumers.
   return content
-    .map((part) => (typeof part === 'string' ? part : 'text' in part ? (part.text ?? '') : ''))
+    .map(part => typeof part === 'string' ? part
+      : part && typeof part === 'object' && 'text' in part && typeof part.text === 'string' ? part.text : '')
     .join('');
 }
 
@@ -95,13 +102,23 @@ export function toPiMessages(
       tool_call_id?: string;
       /** Local replay metadata; consumed here, not forwarded as an API field. */
       isError?: unknown;
+      imageText?: unknown;
     };
     if (m.role === 'system' || m.role === 'developer') {
       systemParts.push(textOf(m.content));
       continue;
     }
     if (m.role === 'user') {
-      out.push({ role: 'user', content: textOf(m.content), timestamp: ts });
+      const text = textOf(m.content);
+      const images = Array.isArray(m.content) ? m.content.flatMap(part => {
+        const image = readChatImagePart(part);
+        return image ? [{ type: 'image' as const, ...image }] : [];
+      }).slice(0, MAX_CHAT_IMAGES) : [];
+      const user: ImageUserMessage = {
+        role: 'user', timestamp: ts, content: images.length ? [{ type: 'text', text }, ...images] : text,
+        ...(images.length && typeof m.imageText === 'string' ? { imageText: m.imageText.slice(0, 8000) } : {}),
+      };
+      out.push(user);
       continue;
     }
     if (m.role === 'assistant') {
@@ -183,9 +200,20 @@ export function fromPiMessages(messages: readonly unknown[]): ChatCompletionMess
       content?: unknown;
       toolCallId?: string;
       isError?: unknown;
+      imageText?: unknown;
     };
     if (m.role === 'user') {
-      out.push({ role: 'user', content: piBlocksText(m.content, 'text') });
+      const text = piBlocksText(m.content, 'text');
+      const images = Array.isArray(m.content)
+        ? m.content.filter((part): part is ImageContent & ChatImage => part?.type === 'image' && isChatImage(part)).slice(0, MAX_CHAT_IMAGES)
+        : [];
+      const record = {
+        role: 'user' as const,
+        content: images.length ? [{ type: 'text' as const, text }, ...images.map(image =>
+          ({ type: 'image_url' as const, image_url: { url: chatImageUrl(image) } }))] : text,
+        ...(images.length && typeof m.imageText === 'string' ? { imageText: m.imageText } : {}),
+      };
+      out.push(record);
       continue;
     }
     if (m.role === 'assistant') {

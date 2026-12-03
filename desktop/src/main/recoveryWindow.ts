@@ -69,7 +69,7 @@ export class RecoveryWindow {
       });
       if (this.closing || this.child !== child) throw new Error('副本窗口已关闭或引擎已退出。');
       const window = new BrowserWindow({ width: 1200, height: 820, minWidth: 960, minHeight: 600, title: 'pith · 副本核对',
-        backgroundColor: '#f5f5f7', webPreferences: { preload: this.paths.preload, contextIsolation: true, nodeIntegration: false, sandbox: false,
+        backgroundColor: '#181818', webPreferences: { preload: this.paths.preload, contextIsolation: true, nodeIntegration: false, sandbox: false,
           partition: `pith-recovery-${randomUUID()}`, additionalArguments: ['--pith-recovery-window'] } });
       this.window = window;
       window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));

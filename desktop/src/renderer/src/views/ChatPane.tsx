@@ -10,10 +10,12 @@ import {
   FileText,
   FolderOpen,
   MessageCircle,
+  Paperclip,
   Plus,
   Quote,
   Sparkles,
   Square,
+  X,
 } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -32,6 +34,8 @@ import {
 import { groupTranscript } from '../chatProcess';
 import { ChatProcess } from '../components/ChatProcess';
 import type { EntryRefDTO } from '../../../shared/protocol';
+import { chatImageUrl, MAX_CHAT_IMAGES, type ChatImage } from '../../../../../src/llm/chatImages.js';
+import { CHAT_IMAGE_ACCEPT, clipboardImages, prepareChatImage } from '../chatImages';
 
 /**
  * 右栏聊天（设计稿 ChatPane.jsx + Claude Code 会话语义）：
@@ -186,7 +190,11 @@ function Item({ item }: { item: ChatItem }) {
               wordBreak: 'break-word',
             }}
           >
-            {item.text}
+            {Boolean(item.images?.length) && <div className="chat-message-images">
+              {item.images?.map((image, index) => <img key={index} src={chatImageUrl(image)}
+                loading="lazy" alt={t('chat.imageNumber', { number: index + 1 })} />)}
+            </div>}
+            {item.text && <div>{item.text}</div>}
           </div>
         </div>
       );
@@ -677,6 +685,21 @@ function Composer() {
   const composerDraft = useStore((s) => s.composerDraft);
 
   const [text, setText] = React.useState('');
+  const [imageDraft, setImageDraft] = React.useState<{ sessionId: string; images: ChatImage[] }>();
+  const [imageError, setImageError] = React.useState('');
+  const [readingImages, setReadingImages] = React.useState(false);
+  const imageInput = React.useRef<HTMLInputElement>(null);
+  const imageRead = React.useRef<symbol | undefined>(undefined);
+  const images = imageDraft?.sessionId === activeSession ? imageDraft?.images ?? [] : [];
+  const editable = Boolean(boot?.ready && activeSession && !chat?.readOnly && !chat?.runtimeSelection);
+  const imageMode = boot?.chatImageMode;
+  const canAttachImages = imageMode === 'vision' || imageMode === 'ocr';
+  const imageUnavailableKey = imageMode === undefined ? 'chat.imageRestart' : 'chat.imageUnsupported';
+  React.useEffect(() => {
+    setImageError('');
+    setReadingImages(false);
+    return () => { imageRead.current = undefined; };
+  }, [activeSession]);
   // textarea 光标位置（@-mention 检测锚点）。onChange/onSelect 同步。
   const [cursor, setCursor] = React.useState(0);
   const taRef = React.useRef<HTMLTextAreaElement>(null);
@@ -692,7 +715,7 @@ function Composer() {
   }, [composerDraft]);
 
   const busy = chat?.busy ?? false;
-  const showSlash = text.startsWith('/') && !text.includes(' ') && text.length > 1;
+  const showSlash = !images.length && text.startsWith('/') && !text.includes(' ') && text.length > 1;
   const slashHints = [
     { cmd: '/digest', desc: t('chat.slashDigest') },
     { cmd: '/reset', desc: t('chat.slashReset') },
@@ -767,25 +790,60 @@ function Composer() {
     setMentionClosed(false);
   };
 
-  const submit = () => {
+  const addImages = async (files: File[]) => {
+    if (!files.length || !activeSession || !editable || imageRead.current) return;
+    if (useStore.getState().chat[activeSession]?.busy) { setImageError(t('chat.imageBusy')); return; }
+    if (!canAttachImages) { setImageError(t(imageUnavailableKey)); return; }
+    if (files.length + images.length > MAX_CHAT_IMAGES) {
+      setImageError(t('chat.imageLimit', { count: MAX_CHAT_IMAGES }));
+      return;
+    }
+    const reading = Symbol();
+    imageRead.current = reading;
+    setReadingImages(true);
+    setImageError('');
+    try {
+      const added = await Promise.all(files.map(prepareChatImage));
+      if (imageRead.current !== reading || useStore.getState().activeSession !== activeSession) return;
+      setImageDraft(current => ({
+        sessionId: activeSession, images: [...(current?.sessionId === activeSession ? current.images : []), ...added],
+      }));
+    } catch {
+      if (imageRead.current === reading) setImageError(t('chat.imageReadError'));
+    } finally {
+      if (imageRead.current === reading) {
+        imageRead.current = undefined;
+        setReadingImages(false);
+      }
+    }
+  };
+
+  const submit = async () => {
     const t = text.trim();
-    if (!t || !boot?.ready || !activeSession || chat?.readOnly || chat?.runtimeSelection) return;
+    if ((!t && !images.length) || !editable || busy || imageRead.current || (images.length && !canAttachImages)) return;
     let scope;
     try { scope = parseScopeFromText(t, collections); } catch (error) {
       useStore.getState().handleEvent({ kind: 'engine.notice', level: 'error', text: (error as Error).message });
       return;
     }
     setText('');
-    if (t === '/reset') {
+    setImageError('');
+    if (!images.length && t === '/reset') {
       void resetSession();
       return;
     }
-    if (t === '/digest' || t.startsWith('/digest ')) {
+    if (!images.length && (t === '/digest' || t.startsWith('/digest '))) {
       const col = t.split(/\s+/)[1];
       void digestSession(col);
       return;
     }
-    void send(t, scope);
+    const accepted = await send(t, scope, images);
+    if (!images.length) return;
+    if (accepted) {
+      setImageDraft(current => current === imageDraft ? undefined : current);
+    } else if (useStore.getState().activeSession === activeSession) {
+      setText(current => current || text);
+    }
   };
 
   const onKeyDown = (e: React.KeyboardEvent) => {
@@ -818,7 +876,7 @@ function Composer() {
     }
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
-      if (!busy) submit();
+      void submit();
     }
   };
 
@@ -1009,6 +1067,22 @@ function Composer() {
           className="pith-card"
           style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 10 }}
         >
+          {images.length > 0 && <>
+            <div className="chat-image-draft">
+              {images.map((image, index) => <div className="chat-image-preview" key={index}>
+                <img src={chatImageUrl(image)} alt={t('chat.imageNumber', { number: index + 1 })} />
+                <IconButton title={t('chat.removeImage', { number: index + 1 })} disabled={busy} onClick={() => {
+                  setImageDraft(current => current?.sessionId === activeSession
+                    ? { ...current, images: current.images.filter((_, i) => i !== index) } : current);
+                  setImageError('');
+                }}><X size={14} /></IconButton>
+              </div>)}
+            </div>
+            <div className="chat-image-feedback">{t(imageMode === 'vision' ? 'chat.imageVisionHint'
+              : imageMode === 'ocr' ? 'chat.imageOcrHint' : imageUnavailableKey)}</div>
+          </>}
+          {readingImages && <div className="chat-image-feedback" role="status">{t('chat.imageReading')}</div>}
+          {imageError && <div className="chat-image-feedback" role="alert">{imageError}</div>}
           <textarea
             ref={taRef}
             rows={2}
@@ -1019,6 +1093,12 @@ function Composer() {
                 : t('chat.composerPlaceholder')
             }
             value={text}
+            onPaste={event => {
+              const files = clipboardImages(event.clipboardData);
+              if (!files.length) return;
+              event.preventDefault();
+              void addImages(files);
+            }}
             onChange={(e) => onText(e.target.value, e.target.selectionStart ?? e.target.value.length)}
             // 光标移动（点击 / 方向键 / 选区）也要更新 @-mention 锚点。
             onSelect={(e) => setCursor((e.target as HTMLTextAreaElement).selectionStart ?? cursor)}
@@ -1026,6 +1106,15 @@ function Composer() {
             disabled={!boot?.ready || Boolean(chat?.readOnly || chat?.runtimeSelection)}
           />
           <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+            <input ref={imageInput} type="file" multiple accept={CHAT_IMAGE_ACCEPT} hidden onChange={event => {
+              const files = Array.from(event.currentTarget.files ?? []);
+              event.currentTarget.value = '';
+              void addImages(files);
+            }} />
+            <IconButton title={t('chat.attachImage')} disabled={!editable || busy || readingImages} onClick={() => {
+              if (canAttachImages) imageInput.current?.click();
+              else setImageError(t(imageUnavailableKey));
+            }}><Paperclip size={16} /></IconButton>
             <span style={{ fontSize: 'var(--text-caption)', color: 'var(--text-quaternary)' }}>
               {t('chat.sendHint')}
             </span>
@@ -1085,8 +1174,8 @@ function Composer() {
                   variant="primary"
                   size="sm"
                   iconRight={<ArrowUp size={15} />}
-                  onClick={submit}
-                  disabled={!boot?.ready || !activeSession || !text.trim() || chat?.readOnly || Boolean(chat?.runtimeSelection)}
+                  onClick={() => void submit()}
+                  disabled={!editable || readingImages || (!text.trim() && !images.length) || Boolean(images.length && !canAttachImages)}
                 >
                   {t('chat.send')}
                 </Button>

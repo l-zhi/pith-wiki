@@ -1,8 +1,8 @@
 /**
- * preload —— renderer 唯一可见的桥：window.pith = { post, onMessage }。
+ * preload —— renderer 通过 window.pith 调用桌面能力。
  * contextIsolation 开启；renderer 拿不到 Node / Electron 任何其它能力。
  */
-import { clipboard, contextBridge, ipcRenderer } from 'electron';
+import { clipboard, contextBridge, ipcRenderer, type NativeTheme } from 'electron';
 import type { AppUpdateAction, AppUpdateState } from '../shared/updates.js';
 import type { FileExportInput, OutputExportReference, MarkdownExportInput, MarkdownExportResult } from '../shared/export.js';
 
@@ -26,6 +26,7 @@ const emailAccount: EmailAccountAPI = {
 contextBridge.exposeInMainWorld('pith', {
   emailAccount,
   recoveryWindow,
+  setNativeTheme: (source: NativeTheme['themeSource']) => ipcRenderer.send('appearance.setNativeTheme', source),
   openRecovery: (directory: string) => ipcRenderer.invoke('recovery.open', directory) as Promise<{ ok: boolean }>,
   post: (msg: unknown) => ipcRenderer.send('bridge', msg),
   onMessage: (cb: (msg: unknown) => void) => {
