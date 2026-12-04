@@ -14,6 +14,7 @@ import {
 import { useTranslation } from 'react-i18next';
 import { SidebarItem } from '../ds';
 import { LogoLockup, LogoMark } from '../Logo';
+import { isEmailAccountSignedIn } from '../accountAccess';
 import { useStore } from '../store';
 import { CreateWiki } from './CreateWiki';
 
@@ -38,6 +39,7 @@ export function Sidebar() {
   const openLibrarySearch = useStore(s => s.openLibrarySearch);
   const localProfile = useStore(s => s.localProfile);
   const account = useStore(s => s.emailAccount);
+  const signedIn = isEmailAccountSignedIn(account);
   const boot = useStore((s) => s.boot);
   const { t, i18n } = useTranslation();
 
@@ -94,12 +96,14 @@ export function Sidebar() {
         <SidebarItem icon={<Waypoints size={16} />} selected={nav === 'graph'} onClick={() => setNav('graph')}>
           {t('nav.graph')}
         </SidebarItem>
-        <SidebarItem icon={<Blocks size={16} />} selected={nav === 'skills'} onClick={() => setNav('skills')}>
-          {t('nav.skills')}
-        </SidebarItem>
-        <SidebarItem icon={<CalendarClock size={16} />} selected={nav === 'schedule'} onClick={() => setNav('schedule')}>
-          {t('nav.schedule')}
-        </SidebarItem>
+        {signedIn && <>
+          <SidebarItem icon={<Blocks size={16} />} selected={nav === 'skills'} onClick={() => setNav('skills')}>
+            {t('nav.skills')}
+          </SidebarItem>
+          <SidebarItem icon={<CalendarClock size={16} />} selected={nav === 'schedule'} onClick={() => setNav('schedule')}>
+            {t('nav.schedule')}
+          </SidebarItem>
+        </>}
         <div style={{ padding: '14px 8px 5px', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}><span className="pith-eyebrow">{t('nav.collections')}</span>
           <button className="lb-icon" title="新建文档" aria-label="新建文档" onClick={() => setCreating(true)}><Plus size={15}/></button></div>
         {collectionsError && <div role="alert" className="sidebar-collections-error" style={{ padding: '8px 10px', fontSize: 'var(--text-caption)', color: 'var(--text-secondary)', lineHeight: 1.6 }}>
@@ -159,8 +163,8 @@ export function Sidebar() {
         >
           <LogoMark size={26} decorative />
           <span style={{ flex: 1, minWidth: 0 }}>
-            <span title={account?.email} style={{ display: 'block', fontSize: 'var(--text-subhead)', fontWeight: 600, color: 'var(--text-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-              {account?.email || localProfile.name || t('localPreferences.defaultName')}
+            <span title={signedIn ? account.email : undefined} style={{ display: 'block', fontSize: 'var(--text-subhead)', fontWeight: 600, color: 'var(--text-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {(signedIn ? account.email : '') || localProfile.name || t('localPreferences.defaultName')}
             </span>
             <span
               style={{

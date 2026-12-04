@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { nativeTheme, type BrowserWindow } from 'electron';
+import { signInWithAccountFixture, signOutWithAccountFixture } from './email-account-native.js';
 
 /** Review production pages only; the design prototype is never rendered here. */
 export async function checkVisualLayout(probe: { directory: string; window: BrowserWindow;
@@ -68,6 +69,7 @@ export async function checkVisualLayout(probe: { directory: string; window: Brow
         await until(() => js(`document.querySelector('.settings-categories [data-section="${section}"]').getAttribute('aria-current')==='page'`), `Settings ${section}`);
         await capture(`${prefix}-settings-${section}`, 'main');
       }
+      await signInWithAccountFixture({ js, until });
       await js("Array.from(document.querySelectorAll('aside button')).find(e=>/^(定时任务|Schedule)/.test(e.textContent)).click()");
       await until(() => js("!!document.querySelector('.pith-schedule')?.textContent.includes('Calendar task')"), 'Persisted schedule');
       await capture(`${prefix}-schedule`, '.pith-schedule');
@@ -106,6 +108,7 @@ export async function checkVisualLayout(probe: { directory: string; window: Brow
       await js("document.querySelectorAll('.ig-tabs button')[1].click()");
       await until(() => js("!!document.querySelector('.ig-content')?.textContent.includes('local-review')"), 'Installed skill');
       await capture(`${prefix}-skills`, '.ig-hub');
+      await signOutWithAccountFixture({ js, until });
       await js("Array.from(document.querySelectorAll('aside button')).find(e=>/^(图谱|Graph)/.test(e.textContent)).click()");
       await until(() => js("!!document.querySelector('.pith-graph canvas')"), 'Graph rendered');
       // Sigma's normal entrance runs for 3 seconds in rAF, outside the CSS animation API.

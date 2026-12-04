@@ -5,6 +5,7 @@ import path from 'node:path';
 import { shell, nativeTheme, type WebContents } from 'electron';
 import { oauthFixture } from '../../tests/fixtures/mcp-oauth.js';
 import type { BridgeMessage } from '../src/shared/protocol.js';
+import { signInWithAccountFixture } from './email-account-native.js';
 
 export async function checkMcpSetup(probe: {
   temp: string; verify: boolean; contents: WebContents;
@@ -20,6 +21,7 @@ export async function checkMcpSetup(probe: {
     await press('Escape', 27);
   }
   await until(() => has('aside', 'work'), 'MCP profile library is ready');
+  await signInWithAccountFixture({ js, until });
   await js("Array.from(document.querySelectorAll('aside button')).find(e=>e.textContent==='Skills & connections').click()");
   await until(() => js("!!document.querySelector('.ig-add-mcp')&&!document.querySelector('.ig-add-mcp').disabled"), 'Connection list loaded');
   const button = async (text: string) => {

@@ -7,7 +7,9 @@ export const zh = {
   pagination: { label: '列表分页', previous: '上一页', next: '下一页', page: '跳转页码', number: '第 {{page}} 页', goto: '跳至', go: '跳转' },
   settingsSections: { profile: '个人资料', models: '渠道与模型', appearance: '外观', general: '通用', watch: '监听文件夹', updates: '关于与更新', navigation: '设置分类', close: '关闭设置', unsaved: '有未保存的修改' },
   emailAccount: {
-    title: 'Pith 账号', start: '邮箱注册 / 登录', hint: '首次验证邮箱会自动注册 Pith 账号。',
+    title: 'Pith 账号', start: '邮箱注册 / 登录',
+    unlockHint: '注册并登录 Pith 账号后，将展示「技能与接入」与「定时任务」。',
+    hint: '首次验证邮箱会自动注册 Pith 账号，登录后将展示「技能与接入」与「定时任务」。',
     recipient: '验证码已发至 {{email}}', changeEmail: '更换邮箱', expired: '验证码已过期，请重新发送。',
     readFailed: '暂时无法读取登录状态。',
     email: '邮箱', code: '六位验证码', send: '获取验证码', resend: '重新发送', sending: '正在发送…',

@@ -7,7 +7,9 @@ export const en: Shape<typeof zh> = {
   pagination: { label: 'List pagination', previous: 'Previous', next: 'Next', page: 'Go to page', number: 'Page {{page}}', goto: 'Go to', go: 'Go' },
   settingsSections: { profile: 'Personal details', models: 'Providers & models', appearance: 'Appearance', general: 'General', watch: 'Watched folders', updates: 'About & updates', navigation: 'Settings categories', close: 'Close settings', unsaved: 'Unsaved changes' },
   emailAccount: {
-    title: 'Pith account', start: 'Register / sign in with email', hint: 'Verifying your email for the first time creates your Pith account.',
+    title: 'Pith account', start: 'Register / sign in with email',
+    unlockHint: 'Sign in with a Pith account to unlock Skills & connections and Schedule.',
+    hint: 'Verifying your email for the first time creates your Pith account and unlocks Skills & connections and Schedule.',
     recipient: 'Code sent to {{email}}', changeEmail: 'Change email', expired: 'This code has expired. Request a new one.',
     readFailed: 'Could not read your sign-in status.',
     email: 'Email', code: 'Six-digit code', send: 'Send code', resend: 'Resend code', sending: 'Sending…',

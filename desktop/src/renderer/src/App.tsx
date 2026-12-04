@@ -15,6 +15,7 @@ import { Schedule } from './views/Schedule';
 import { Onboarding } from './views/Onboarding';
 import { ErrorBoundary } from './ErrorBoundary';
 import { NoticeCenter } from './components/NoticeCenter';
+import { isEmailAccountSignedIn } from './accountAccess';
 import { useStore } from './store';
 
 /** pith 桌面壳：三栏布局（设计稿 App.jsx）+ 主题 + 通知 toast。 */
@@ -29,17 +30,26 @@ export function App() {
   const refreshQueue = useStore((s) => s.refreshQueue);
   const refreshCollections = useStore((s) => s.refreshCollections);
   const emailAccount = useStore(s => s.emailAccount);
+  const signedIn = isEmailAccountSignedIn(emailAccount);
   const refreshEmailAccount = useStore(s => s.refreshEmailAccount);
 
   React.useEffect(() => { void refreshEmailAccount(); }, [refreshEmailAccount]);
 
   React.useEffect(() => {
     if (!emailAccount) return;
-    const timeout = window.setTimeout(() => {
+    const expireIfNeeded = () => {
       const state = useStore.getState();
-      if (state.emailAccount === emailAccount) state.setEmailAccount(null);
-    }, Math.max(0, emailAccount.expiresAt - Date.now()));
-    return () => window.clearTimeout(timeout);
+      if (state.emailAccount === emailAccount && !isEmailAccountSignedIn(emailAccount)) state.setEmailAccount(null);
+    };
+    const timeout = window.setTimeout(expireIfNeeded, Math.max(0, emailAccount.expiresAt - Date.now()));
+    const onVisibility = () => { if (!document.hidden) expireIfNeeded(); };
+    window.addEventListener('focus', expireIfNeeded);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.clearTimeout(timeout);
+      window.removeEventListener('focus', expireIfNeeded);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
   }, [emailAccount]);
 
   // 主窗口同步原生边框。副本窗口继承应用外观，无需独立保存偏好。
@@ -85,8 +95,8 @@ export function App() {
         {nav === 'dashboard' && <Dashboard />}
         {nav === 'settings' && <Settings />}
         {nav === 'graph' && <GraphView />}
-        {nav === 'skills' && <Integrations />}
-        {nav === 'schedule' && <Schedule />}
+        {signedIn && nav === 'skills' && <Integrations />}
+        {signedIn && nav === 'schedule' && <Schedule />}
       </main>
 
       <GlobalLibrarySearch />

@@ -1,6 +1,7 @@
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button, Input } from '../ds';
+import { isEmailAccountSignedIn } from '../accountAccess';
 import { useStore } from '../store';
 import type { zh } from '../i18n/zh';
 
@@ -59,14 +60,16 @@ export function EmailAccountSettings() {
     <p className="profile-error" role="alert">{t('emailAccount.readFailed')}</p>
   </>;
   if (load !== 'ready') return <span className="profile-status" role="status">{t('emailAccount.loading')}</span>;
-  if (account) return <>
+  if (isEmailAccountSignedIn(account)) return <>
     <Button id={actionId} size="sm" disabled={loggingOut} onClick={() => void logout()}>{t('emailAccount.logout')}</Button>
     {logoutError && <p className="profile-error" role="alert">{t(`emailAccount.errors.${logoutError}`)}</p>}
   </>;
   return <>
-    {expanded ? <EmailSignInForm id={formId} onClose={close}/> :
+    {expanded ? <EmailSignInForm id={formId} onClose={close}/> : <>
       <Button id={actionId} size="sm" variant="primary"
-        onClick={() => { setExpanded(true); setLocalLogout(false); }}>{t('emailAccount.start')}</Button>}
+        onClick={() => { setExpanded(true); setLocalLogout(false); }}>{t('emailAccount.start')}</Button>
+      <p className="profile-account-hint">{t('emailAccount.unlockHint')}</p>
+    </>}
     {localLogout && <p className="profile-status" role="status">{t('emailAccount.localLogout')}</p>}
   </>;
 }

@@ -2,18 +2,20 @@ import React from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button, Card, Input } from '../ds';
 import { LogoMark } from '../Logo';
+import { isEmailAccountSignedIn } from '../accountAccess';
 import { useStore } from '../store';
 import { EmailAccountSettings } from './EmailAccountSettings';
 
 export function LocalProfileSettings() {
   const { t } = useTranslation();
   const account = useStore(s => s.emailAccount);
+  const signedIn = isEmailAccountSignedIn(account);
   return <section className="local-profile-settings" aria-label={t('localPreferences.title')}>
     <Card padding="0">
       <div className="profile-card">
         <div className="profile-identity">
           <LogoMark size={46} decorative />
-          {account ? <div className="profile-details">
+          {signedIn ? <div className="profile-details">
             <h2 className="local-profile-display">{account.email}</h2>
             <p>{t('emailAccount.title')}</p>
           </div> : <LocalIdentity />}

@@ -29,6 +29,7 @@ import type {
   SkillTestResultDTO,
 } from '../../shared/protocol';
 import { bridge } from './bridge';
+import { canAccessNav, isAccountGatedNav, isEmailAccountSignedIn, resolveAccessibleNav } from './accountAccess';
 import { browserPath, collectionBrowseRoot } from './libraryTree';
 import i18n, { resolveLang, storedLangPref, type LangPref } from './i18n';
 
@@ -343,7 +344,27 @@ export const useStore = create<PithStore>((set, get) => {
 
     setEmailAccount(account) {
       emailAccountRequest++;
-      set({ emailAccount: account && account.expiresAt > Date.now() ? account : null, emailAccountLoad: 'ready' });
+      const activeAccount = isEmailAccountSignedIn(account) ? account : null;
+      if (activeAccount) {
+        set({ emailAccount: activeAccount, emailAccountLoad: 'ready' });
+        return;
+      }
+      const currentNav = get().nav;
+      const nextReturnNav = resolveAccessibleNav(get().settingsReturnNav, null, 'chat');
+      ++skillsRequest;
+      ++scheduleRequest;
+      set({
+        emailAccount: null,
+        emailAccountLoad: 'ready',
+        settingsReturnNav: nextReturnNav,
+        skills: [],
+        skillsLoading: false,
+        skillsError: null,
+        schedule: [],
+        scheduleLoading: false,
+        scheduleError: null,
+      });
+      if (isAccountGatedNav(currentNav)) get().setNav('chat');
     },
 
     setLang(l) {
@@ -356,17 +377,23 @@ export const useStore = create<PithStore>((set, get) => {
     closeSettings() { get().setNav(get().settingsReturnNav); },
 
     setNav(nav) {
-      if (nav === 'settings' && get().nav !== 'settings') set({ settingsReturnNav: get().nav });
       if (nav === 'inbox') nav = 'dashboard';
+      const currentAccount = get().emailAccount;
+      if (currentAccount && !isEmailAccountSignedIn(currentAccount)) get().setEmailAccount(null);
+      const activeAccount = get().emailAccount;
+      const target = resolveAccessibleNav(nav, activeAccount, 'chat');
+      if (target === 'settings' && get().nav !== 'settings') {
+        set({ settingsReturnNav: resolveAccessibleNav(get().nav, activeAccount, 'chat') });
+      }
       libraryNavigation++;
       libraryListRequest++;
-      set({ nav, libraryLoading: false });
-      if (nav === 'dashboard') void get().refreshDashboard();
-      if (nav === 'settings') void get().loadSettings().catch(() => {});
-      if (nav === 'graph') void get().loadGraph();
-      if (nav === 'skills') void get().loadSkills();
-      if (nav === 'schedule') void get().loadSchedule();
-      if (nav === 'chat' && get().boot?.ready && !get().boot?.needsOnboarding)
+      set({ nav: target, libraryLoading: false });
+      if (target === 'dashboard') void get().refreshDashboard();
+      if (target === 'settings') void get().loadSettings().catch(() => {});
+      if (target === 'graph') void get().loadGraph();
+      if (target === 'skills') void get().loadSkills();
+      if (target === 'schedule') void get().loadSchedule();
+      if (target === 'chat' && get().boot?.ready && !get().boot?.needsOnboarding)
         void get().bootstrap().catch((error: Error) => get().handleEvent({ kind: 'engine.notice', level: 'error', text: error.message }));
     },
 
@@ -1055,7 +1082,7 @@ export const useStore = create<PithStore>((set, get) => {
           ++runtimeGeneration;
           ++queueRequest;
           ++skillsRequest;
-          if (get().nav === 'skills') void get().loadSkills();
+          if (get().nav === 'skills' && canAccessNav('skills', get().emailAccount)) void get().loadSkills();
           set(s => ({ chat: Object.fromEntries(Object.entries(s.chat).map(([id, chat]) => [id, { ...chat, loaded: false }])) }));
           if (get().nav === 'settings') void get().loadSettings().catch(() => {});
           void get().bootstrap().catch((error: Error) => get().handleEvent({ kind: 'engine.notice', level: 'error', text: error.message }));
@@ -1110,7 +1137,7 @@ export const useStore = create<PithStore>((set, get) => {
           // tick 触发 / run 完成 / CRUD → 若正在看 Schedule 视图就重拉。
           // run 完成可能已写入 wiki（如定时日报写 output），故顺带刷新 library 视图，
           // 让产物无需手动切换 collection 即可显现。
-          if (get().nav === 'schedule') void get().loadSchedule();
+          if (get().nav === 'schedule' && canAccessNav('schedule', get().emailAccount)) void get().loadSchedule();
           reloadLibraryView();
           return;
         case 'engine.notice':

@@ -15,20 +15,23 @@ export function showsBrandAvatars(js: (code: string) => Promise<any>): Promise<b
 }
 
 /** Keep the real preload, IPC and main service, replacing only mail delivery and the OS keychain. */
-export function installAccountFixture() {
+export function installAccountFixture({ failFirstSend = true }: { failFirstSend?: boolean } = {}) {
   Object.defineProperty(safeStorage, 'isEncryptionAvailable', { value: () => false });
+  const originalFetch = globalThis.fetch;
   let sendAttempts = 0;
   globalThis.fetch = async (resource, init) => {
     const url = new URL(resource instanceof Request ? resource.url : resource);
+    if (url.origin !== 'https://cloudbase-4gb36ptu13ae704a-1255367299.ap-shanghai.app.tcloudbase.com') {
+      return originalFetch(resource, init);
+    }
     const body = JSON.parse(String(init?.body));
     assert.equal(init?.method, 'POST');
-    assert.equal(url.origin, 'https://cloudbase-4gb36ptu13ae704a-1255367299.ap-shanghai.app.tcloudbase.com');
     assert.equal(body.tenant_id, 'pith');
     if (url.pathname === '/v1/auth/logout') return new Response(null, { status: 204 });
     assert.equal(body.email, email);
     if (url.pathname === '/v1/auth/code') {
       sendAttempts++;
-      return sendAttempts === 1
+      return failFirstSend && sendAttempts === 1
         ? Response.json({ error: 'mail_unavailable' }, { status: 503 })
         : Response.json({ expires_in: 300 }, { status: 202 });
     }
@@ -36,6 +39,63 @@ export function installAccountFixture() {
     if (body.code !== code) return Response.json({ error: 'invalid_code' }, { status: 400 });
     return Response.json({ user: { id: 'fixture', email, tenant_id: 'pith' }, access_token: 'x'.repeat(43), expires_in: 604800 });
   };
+}
+
+const hasAccountTabs = (js: (code: string) => Promise<any>) => js(`(() => {
+  const labels = Array.from(document.querySelectorAll('aside > div:nth-child(2) > button')).map(e => e.querySelector('span:nth-child(2)')?.textContent?.trim());
+  const hasSkills = labels.some(text => text === 'Skills & connections' || text === '技能与接入');
+  const hasSchedule = labels.some(text => text === 'Schedule' || text === '定时任务');
+  return hasSkills && hasSchedule;
+})()`);
+
+const hasNoAccountTabs = (js: (code: string) => Promise<any>) => js(`(() => {
+  const labels = Array.from(document.querySelectorAll('aside > div:nth-child(2) > button')).map(e => e.querySelector('span:nth-child(2)')?.textContent?.trim());
+  return !labels.some(text => ['Skills & connections', 'Schedule', '技能与接入', '定时任务'].includes(text ?? ''));
+})()`);
+
+const setInputValue = (js: (code: string) => Promise<any>, selector: string, value: string) => js(`(() => {
+  const input = document.querySelector(${JSON.stringify(selector)});
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, ${JSON.stringify(value)});
+  input.dispatchEvent(new Event('input', {bubbles: true}));
+})()`);
+
+const clickAction = async (
+  js: (code: string) => Promise<any>,
+  until: (check: () => Promise<boolean>, name: string) => Promise<void>,
+  labels: string[],
+) => {
+  await until(() => js(`Array.from(document.querySelectorAll('button')).some(e => ${JSON.stringify(labels)}.includes(e.textContent?.trim() ?? '') && !e.disabled)`), labels.join(' / '));
+  await js(`Array.from(document.querySelectorAll('button')).find(e => ${JSON.stringify(labels)}.includes(e.textContent?.trim() ?? '') && !e.disabled).click()`);
+};
+
+export async function signInWithAccountFixture(probe: {
+  js: (code: string) => Promise<any>;
+  until: (check: () => Promise<boolean>, name: string) => Promise<void>;
+}) {
+  const { js, until } = probe;
+  if (await hasAccountTabs(js)) return;
+  await js("document.querySelector('.sidebar-settings').click()");
+  await until(() => js("!!document.querySelector('.local-profile-settings')"), 'Profile settings open for sign-in');
+  await clickAction(js, until, ['Register / sign in with email', '邮箱注册 / 登录']);
+  await until(() => js("!!document.querySelector('input[type=email]')"), 'Email sign-in form ready');
+  await setInputValue(js, 'input[type=email]', email);
+  await clickAction(js, until, ['Send code', '获取验证码']);
+  await until(() => js("!!document.querySelector('input[autocomplete=one-time-code]')"), 'Verification code input ready');
+  await setInputValue(js, 'input[autocomplete=one-time-code]', code);
+  await clickAction(js, until, ['Verify and sign in', '验证并登录']);
+  await until(() => hasAccountTabs(js), 'Account-gated tabs unlock after sign-in');
+}
+
+export async function signOutWithAccountFixture(probe: {
+  js: (code: string) => Promise<any>;
+  until: (check: () => Promise<boolean>, name: string) => Promise<void>;
+}) {
+  const { js, until } = probe;
+  if (await hasNoAccountTabs(js)) return;
+  await js("document.querySelector('.sidebar-settings').click()");
+  await until(() => js("!!document.querySelector('.local-profile-settings')"), 'Profile settings open for sign-out');
+  await clickAction(js, until, ['Sign out', '退出账号']);
+  await until(() => hasNoAccountTabs(js), 'Account-gated tabs hide after sign-out');
 }
 
 export async function checkEmailSignIn(probe: {
@@ -48,11 +108,7 @@ export async function checkEmailSignIn(probe: {
   const emailField = 'input[type=email]';
   const codeField = 'input[autocomplete=one-time-code]';
   const exists = (selector: string) => js(`!!document.querySelector(${JSON.stringify(selector)})`);
-  const fill = (selector: string, value: string) => js(`(() => {
-    const input = document.querySelector(${JSON.stringify(selector)});
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, ${JSON.stringify(value)});
-    input.dispatchEvent(new Event('input', {bubbles: true}));
-  })()`);
+  const fill = (selector: string, value: string) => setInputValue(js, selector, value);
   const showsIdentity = (text: string) => js(`['.sidebar-settings', '.settings-panel:not([hidden])'].every(selector =>
     document.querySelector(selector)?.textContent.includes(${JSON.stringify(text)}))`);
   const feedback = (message: string) => js(`!!document.querySelector('.settings-panel:not([hidden]) [role=alert]')?.textContent.includes(${JSON.stringify(message)})`);
@@ -60,6 +116,8 @@ export async function checkEmailSignIn(probe: {
     .map(button => /Resend in (\\d+) s/.exec(button.textContent)).find(Boolean)?.[1] ?? 0)`);
   const localName = '本地昵称 · Review';
   assert(await showsIdentity(localName));
+  assert.equal(await hasNoAccountTabs(js), true, 'Unsigned-in sidebar hides skills and schedule');
+  assert.equal(await exists('.profile-account-hint'), true, 'Unsigned-in profile shows unlock hint');
   assert.equal(await exists(emailField), false);
   await button('Register / sign in with email');
   await until(() => exists(emailField), 'Email form opens on request');
@@ -88,19 +146,32 @@ export async function checkEmailSignIn(probe: {
   await button('Verify and sign in');
   await until(() => feedback('incorrect'), 'Invalid code can be corrected');
   assert(await showsIdentity(localName));
+  assert.equal(await hasNoAccountTabs(js), true, 'Failed sign-in keeps gated tabs hidden');
   await fill(codeField, code);
   await button('Verify and sign in');
   await until(() => showsIdentity(email), 'Verified email replaces local identity in profile and sidebar');
+  await until(() => hasAccountTabs(js), 'Verified sign-in unlocks skills and schedule tabs');
   await until(() => showsBrandAvatars(js), 'Signed-in profile and sidebar show the Pith icon');
+  assert.equal(await exists('.profile-account-hint'), false, 'Signed-in profile hides unlock hint');
   assert.equal(await exists(codeField), false);
   assert.equal(await showsIdentity(localName), false);
   await probe.reload();
   await until(() => js(`document.querySelector('.sidebar-settings')?.textContent.includes(${JSON.stringify(email)})`), 'Account restored on startup before opening settings');
+  await until(() => hasAccountTabs(js), 'Signed-in tabs restore on startup');
+  await js("Array.from(document.querySelectorAll('aside button')).find(e=>/^(定时任务|Schedule)$/.test(e.textContent.trim())).click()");
+  await until(() => exists('.pith-schedule'), 'Signed-in user can open Schedule');
   await js("document.querySelector('.sidebar-settings').click()");
   await until(() => showsIdentity(email), 'Profile also restores the signed-in identity');
   await until(() => showsBrandAvatars(js), 'Signed-in avatars restore after reload');
   await button('Sign out');
   await until(() => showsIdentity(localName), 'Sign-out restores the saved local name in both places');
+  await until(() => hasNoAccountTabs(js), 'Sign-out hides skills and schedule tabs immediately');
+  await until(() => exists('.profile-account-hint'), 'Sign-out restores the unlock hint');
   await until(() => showsBrandAvatars(js), 'Both avatars show the Pith icon after sign-out');
   assert.equal(await exists(emailField), false);
+  await js("document.querySelector('[aria-label=\"Close settings\"]').click()");
+  await until(() => js("!document.querySelector('.settings-shell') && !!document.querySelector('.pith-composer')"), 'Closing settings after sign-out falls back to Chat instead of Schedule');
+  assert.equal(await exists('.pith-schedule'), false);
+  await js("document.querySelector('.sidebar-settings').click()");
+  await until(() => exists('select[aria-label="Chat provider"]'), 'Reopen settings to continue settings verification');
 }

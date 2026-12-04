@@ -14,7 +14,7 @@ import { checkUpdates } from './updates-native.js';
 import { checkProviderDiagnostics } from './provider-probe-native.js';
 import { checkSessions } from './sessions-native.js';
 import { checkSettings } from './settings-native.js';
-import { installAccountFixture } from './email-account-native.js';
+import { installAccountFixture, signInWithAccountFixture } from './email-account-native.js';
 import { checkVisualLayout } from './visual-native.js';
 
 const [copy, root, temp] = process.argv.slice(2);
@@ -54,7 +54,10 @@ async function main() {
       if (channel === 'updates.action') updateHandler = listener;
       register.call(ipcMain, channel, listener);
     };
-    if (writeSettings) installAccountFixture();
+    const needsAccountFixture = writeSettings || verifySchedules || writeConnections || verifyConnections
+      || process.argv.includes('--visual-output')
+      || !(writeTasks || verifyTasks || writeWiki || verifyWiki || writeSessions || verifySessions || verifySettings);
+    if (needsAccountFixture) installAccountFixture({ failFirstSend: writeSettings });
     nativeTheme.themeSource = 'light';
     await import(pathToFileURL(path.join(root, 'desktop/out/main/index.js')).href);
     await app.whenReady();
@@ -273,6 +276,7 @@ async function main() {
     if (verifySchedules) {
       await until(() => has('aside', 'work'), 'Reopened desktop library');
       assert.equal(await js("!!document.querySelector('#onboarding-title')"), false);
+      await signInWithAccountFixture({ js, until });
       await js("Array.from(document.querySelectorAll('aside button')).find(e=>e.textContent==='Schedule').click()");
       await verifyEditedTask();
       assert.equal(await has('.pith-schedule', 'Calendar task'), true);
@@ -329,8 +333,9 @@ async function main() {
     assert.equal(await js("!!document.activeElement?.closest('[role=dialog]')"), true);
     await press('Escape', 27);
     await until(() => has('.sidebar-settings', 'Local library'), 'Keyless sidebar identifies local browsing');
-    assert.deepEqual(await js("Array.from(document.querySelectorAll('aside > div:nth-child(2) > button')).slice(0,5).map(e=>e.querySelector('span:nth-child(2)')?.textContent)"),
-      ['Chat', 'Dashboard', 'Graph', 'Skills & connections', 'Schedule'], 'One unified set of primary navigation entries');
+    assert.deepEqual(await js("Array.from(document.querySelectorAll('aside > div:nth-child(2) > button')).slice(0,3).map(e=>e.querySelector('span:nth-child(2)')?.textContent)"),
+      ['Chat', 'Dashboard', 'Graph'], 'Unsigned-in sidebar hides account-gated navigation entries');
+    assert.equal(await js("Array.from(document.querySelectorAll('aside button')).some(e=>/^(Skills & connections|Schedule|技能与接入|定时任务)$/.test(e.textContent.trim()))"), false);
     assert.equal(await js("Array.from(document.querySelectorAll('aside button')).some(e=>/^(Memory|All documents|Inbox|任务中心|记忆|全部资料)$/.test(e.textContent))"), false);
     assert.equal(await js("(()=>{const divider=document.querySelector('aside [role=separator]');return !!divider&&divider.previousElementSibling.textContent.startsWith('Output')&&divider.nextElementSibling.tagName==='BUTTON'&&!divider.nextElementSibling.textContent.startsWith('Output')})()"), true,
       'Output remains in collections and is separated from ordinary files');
@@ -669,6 +674,9 @@ async function main() {
     await js("document.querySelector('.td-toolbar button').click()");
     await until(() => js("document.querySelectorAll('.td-task-row').length===8"), 'Real digest refresh recovers task list');
     assert.equal(await sidebarTasks(), 'Unfinished tasks: 6', 'Recovered count follows the current digest');
+    await signInWithAccountFixture({ js, until });
+    assert.deepEqual(await js("Array.from(document.querySelectorAll('aside > div:nth-child(2) > button')).slice(0,5).map(e=>e.querySelector('span:nth-child(2)')?.textContent)"),
+      ['Chat', 'Dashboard', 'Graph', 'Skills & connections', 'Schedule'], 'Signed-in sidebar unlocks skills and schedule entries');
     await js("Array.from(document.querySelectorAll('aside button')).find(e=>/^(定时任务|Schedule)/.test(e.textContent)).click()");
     await until(() => has('.pith-schedule', 'Calendar task'), 'Persisted scheduled task');
     assert.equal(await js("getComputedStyle(document.querySelector('.pith-schedule [aria-current=date] span')).fontSize"), '16px');
