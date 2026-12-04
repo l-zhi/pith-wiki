@@ -75,6 +75,21 @@ design/
 # public repo. The user-facing docs in docs/*.md and docs/screenshots/ stay.
 docs/adr/
 docs/agents/
+# Design snapshots, HTML prototypes/blueprints, internal PRDs, and historical refactor drafts.
+docs/design-snapshots/
+docs/prototypes/
+docs/project-architecture.html
+docs/refactor-blueprint.html
+docs/refactor-design-handoff.md
+docs/refactor-design-manifest.json
+docs/PRD.md
+docs/PRD-*.md
+docs/research-pi-harness-migration.md
+docs/refactor-desktop-first.md
+docs/refactor-module-contracts.md
+docs/refactor-plan-for-confirmation.md
+docs/refactor-test-report.md
+docs/legacy-library-inspection.md
 # Dev guide for Claude Code working inside this repo. References docs/agents/
 # + docs/adr/ paths that don't exist on the public side, so we keep it local-only.
 CLAUDE.md
