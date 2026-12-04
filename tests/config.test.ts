@@ -45,7 +45,7 @@ it('loads the chat context budget with override/env/file precedence and rejects 
   const previous = process.env.PITH_WIKI_MAX_CONTEXT_TOKENS;
   try {
     delete process.env.PITH_WIKI_MAX_CONTEXT_TOKENS;
-    expect(loadConfig({}).maxContextTokens).toBe(256_000);
+    expect(loadConfig({}).maxContextTokens).toBe(512_000);
     fs.writeFileSync(ISOLATED_CONFIG_PATH, JSON.stringify({ maxContextTokens: 8000 }));
     expect(loadConfig({}).maxContextTokens).toBe(8000);
     process.env.PITH_WIKI_MAX_CONTEXT_TOKENS = '12000';

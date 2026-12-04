@@ -170,7 +170,7 @@ it.each(['oversized', 'empty'] as const)('recovers a complete %s summary after t
       tools: [{ name: 'read_books', description: 'Read personal books', parameters: { type: 'object' }, execute }] });
     const requests: Context[] = [];
     const summaryRequests: Context[] = [];
-    const oversized = '已读取。'.repeat(180); // 2,160 UTF-8 bytes, complete text rather than provider truncation.
+    const oversized = '已读取。'.repeat(250); // 3,000 UTF-8 bytes (> 2,800 byte summary budget), complete text rather than provider truncation.
     const respond = async (request: Context): Promise<AssistantMessage> => {
       requests.push(JSON.parse(JSON.stringify(request))); faux.appendResponses([respond]);
       if (!request.tools?.length) {
@@ -445,4 +445,35 @@ it('keeps an incomplete latest tool batch intact and never cuts after a partial 
   const noSummary = vi.fn(async () => 'must not run');
   await expect(new ConversationContext(6000, 'fake').prepare(partial, 0, noSummary)).rejects.toThrow('本轮工具结果');
   expect(noSummary).not.toHaveBeenCalled();
+});
+
+it('allows larger Chinese summaries up to 8192 bytes on large budgets and reports byte excess on repair', async () => {
+  const input: Context = { systemPrompt: 'pith', tools: [], messages: [
+    { role: 'user', timestamp: 0, content: '整理昨日新增资料。' + 'a'.repeat(50000) },
+    fauxAssistantMessage([fauxText('已核对。')]),
+    { role: 'user', timestamp: 0, content: '继续生成日报。' + 'b'.repeat(12000) },
+  ] };
+  const mediumSummary = '已核实资料并记录来源，不重复写入。'.repeat(70); // ~3,570 UTF-8 bytes (> old 2,048 cap, <= 8,192 cap)
+  const calls: Array<{ request: Context; maxTokens: number }> = [];
+  const prepared = await new ConversationContext(60000, 'fake').prepare(input, 2, async (request, maxTokens) => {
+    calls.push({ request, maxTokens });
+    return mediumSummary;
+  });
+  expect(calls).toHaveLength(1);
+  expect(calls[0].maxTokens).toBe(4096);
+  expect(String(prepared.messages[0].content)).toContain(mediumSummary);
+
+  const tooLong = '已核实。'.repeat(700); // 8,400 UTF-8 bytes (> 8,192 cap)
+  const repairCalls: Array<{ request: Context; maxTokens: number }> = [];
+  const repaired = await new ConversationContext(60000, 'fake').prepare(input, 2, async (request, maxTokens) => {
+    repairCalls.push({ request, maxTokens });
+    return repairCalls.length === 1 ? tooLong : mediumSummary;
+  });
+  expect(repairCalls).toHaveLength(2);
+  expect(repairCalls[0].maxTokens).toBe(4096);
+  expect(repairCalls[1].maxTokens).toBe(2048);
+  expect(repairCalls[1].request.systemPrompt).toContain(`${Buffer.byteLength(tooLong)} 字节，上限 8192 字节`);
+  expect(String(repaired.messages[0].content)).toContain(mediumSummary);
+
+  await expect(new ConversationContext(60000, 'fake').prepare(input, 2, async () => tooLong)).rejects.toThrow('摘要仍过长');
 });

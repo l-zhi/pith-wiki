@@ -6,7 +6,7 @@ import { pithWikiHome } from './paths.js';
 import { REASONING_EFFORTS, reasoningEffortsFor } from './llm/modelSettings.js';
 import { checkConfigObject, readConfigSnapshot } from './configFile.js';
 
-export const DEFAULT_MAX_CONTEXT_TOKENS = 256_000;
+export const DEFAULT_MAX_CONTEXT_TOKENS = 512_000;
 
 // Track only values injected by us. Shell-provided values always take precedence.
 const injectedSecrets = new Map<string, string>();

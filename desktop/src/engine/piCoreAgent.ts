@@ -250,7 +250,7 @@ export class PiCoreAgent implements AgentLike {
           const bounded = await this.context.prepare(masked, this.currentTurnStart, async (request, maxTokens) => {
             if (++this.summaryRequests > 8) throw new ContextBudgetError('本次资料量过大，已达到自动整理上限。已读取内容和处理记录均已保留；可在此会话继续，或缩小日期与资料范围后再试。');
             this.events.onThinking?.({ text: '正在整理已读取的资料和处理进度，完成后继续；原始记录会保留。', source: 'context' });
-            const result = await this.request(model, request, { ...options, maxTokens }).result();
+            const result = await this.request(model, request, { ...options, maxTokens: Math.min(maxTokens, this.maxOutputTokens) }).result();
             options?.signal?.throwIfAborted();
             this.assertHistoryAccess();
             if (result.stopReason !== 'stop' || result.content.some(block => block.type === 'toolCall'))

@@ -45,7 +45,7 @@ export class ConversationContext {
     if (contextSize(context) <= this.inputBudget) return context;
     const checkpoint = async () => { await yieldToEventLoop(); signal?.throwIfAborted(); };
     await checkpoint();
-    const summaryBudget = Math.min(2048, Math.floor(this.inputBudget / 5));
+    const summaryBudget = Math.min(8192, Math.floor(this.inputBudget / 5));
     // Keep the current request and optional @-scope preamble verbatim, even when
     // earlier completed tool rounds from this same turn need summarizing.
     let inputEnd = currentTurnStart;
@@ -133,12 +133,12 @@ export class ConversationContext {
       await checkpoint();
       const request = build(text, chunk, ++part);
       if (contextSize(request) > this.inputBudget) throw new ContextBudgetError('历史整理请求超过预算；原消息已保留。');
-      let candidate = (await summarize(request, Math.min(1024, summaryBudget))).trim();
+      let candidate = (await summarize(request, Math.min(4096, summaryBudget))).trim();
       await checkpoint();
       if (!candidate || Buffer.byteLength(candidate) > summaryBudget) {
         // One pure summary repair, through the same caller (and its per-turn
         // request cap). Never truncate a candidate or replay historical tools.
-        const repairPrompt = `${SUMMARY_PROMPT}\n上次摘要${candidate ? '过长' : '没有正文'}。只输出精简摘要正文，建议不超过 ${Math.floor(summaryBudget / 6)} 字，UTF-8 字节数不超过 ${summaryBudget}。`;
+        const repairPrompt = `${SUMMARY_PROMPT}\n上次摘要${candidate ? `过长（${Buffer.byteLength(candidate)} 字节，上限 ${summaryBudget} 字节）` : '没有正文'}。只输出精简摘要正文，建议不超过 ${Math.floor(summaryBudget / 6)} 字，UTF-8 字节数不超过 ${summaryBudget}。`;
         const compactCandidate: Context = { systemPrompt: repairPrompt, tools: [], messages: [
           { role: 'user', timestamp: 0, content: `请精简以下完整历史摘要，保留约束、来源与操作结果：\n${candidate}` },
         ] };
@@ -147,7 +147,7 @@ export class ConversationContext {
         const repair = candidate && contextSize(compactCandidate) <= this.inputBudget
           ? compactCandidate : { ...request, systemPrompt: repairPrompt };
         if (contextSize(repair) > this.inputBudget) throw new ContextBudgetError('历史整理请求超过预算；原消息已保留。');
-        candidate = (await summarize(repair, Math.min(512, Math.floor(summaryBudget / 2)))).trim();
+        candidate = (await summarize(repair, Math.min(2048, Math.floor(summaryBudget / 2)))).trim();
         await checkpoint();
       }
       if (!candidate)
