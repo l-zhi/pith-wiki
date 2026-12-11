@@ -1,124 +1,61 @@
-# Quickstart — five minutes to first entry
+# Quickstart — Five Minutes to Your First Knowledge Workspace
 
 > 中文版 → [quickstart.zh-CN.md](./quickstart.zh-CN.md)
 
-Zero to your first hydrated entry. For the full picture see
-[README.md](../README.md); this page sticks to the happy path.
+Go from download to searching, reading, and chatting over your local knowledge base.
 
-## 1. Install
+---
 
-Not on npm yet (planned for `v0.3.0`). For now, install from a local build:
+## 1. Download & Install
 
-```bash
-git clone https://github.com/l-zhi/pith-wiki.git
-cd pith-wiki
-npm install && npm run build
-npm pack                          # produces pith-wiki-x.y.z.tgz
-npm install -g ./pith-wiki-*.tgz
-```
+Grab the desktop installer from [GitHub Releases](https://github.com/l-zhi/pith-wiki/releases/latest):
 
-Requires **Node ≥ 20**.
+- **macOS (Apple Silicon, recommended)**: `Pith-<version>-arm64.dmg`
+- **macOS (Intel)**: `Pith-<version>-x64.dmg`
+- **Windows x64 (Experimental / unsigned)**: `Pith-Setup-<version>.exe`
 
-> Want to hack on source? See the
-> [README "Developers" section](../README.md#developers-build-from-source) for
-> the `npm run dev` flow. The rest of this page assumes you have a working
-> `pith-wiki` command on your PATH.
+> macOS builds are Developer ID signed and Apple notarized. Native image OCR requires **macOS 13+**.
+> To run from source instead, see [README.md](../README.md#run-from-source).
 
-## 2. Get an API key
+---
 
-pith-wiki speaks OpenAI-compatible HTTP — any service on that protocol works.
-Cheapest option is [DeepSeek](https://platform.deepseek.com/api_keys) (about
-$0.27 / 1M input tokens for `deepseek-chat`). Sign up, grab a key.
+## 2. Configure an LLM API (or Browse Locally First)
 
-Then run interactive `init` — it picks the provider, writes a minimal `.env`,
-and (if you set a watch dir) a minimal `config.json`:
+On first launch, Pith opens a lightweight model setup modal:
 
-```bash
-pith-wiki init
-# Prompts:
-#   Select an LLM provider:  [1] DeepSeek (default)  [2] OpenAI  …
-#   Enter your DeepSeek API key:  sk-xxxxxxxxxxxxxxxx
-#   Auto-watch directory (optional):  ~/Obsidian   (Enter to skip)
-#   Scan existing files now? [Y/n]  Y
-```
+1. Pick a preset (**DeepSeek**, **Qwen**, **OpenAI**) or choose **Other** for any OpenAI-compatible endpoint (e.g., OpenRouter, Volcengine Ark, local Ollama).
+2. Paste your API key and click **Start**. Settings are saved locally to `~/.pith-wiki/config.json` (mode `0600`; there is no `.env` file).
+3. Want to explore local files first without a key? Click **Browse local library** (or press `Esc`). You can configure or test providers anytime in **Settings → Providers & models**.
 
-Press Enter on any step to skip / accept the default. Non-interactive one-liner
-(for CI / scripted setup):
+---
 
-```bash
-pith-wiki init --provider deepseek \
-               --api-key sk-xxxxxxxxxxxxxxxx \
-               --no-prompt
-```
+## 3. Bring In Your Knowledge
 
-> Want a different provider (Qwen / OpenAI / OpenRouter / local Ollama …)?
-> Pick it during interactive `init`, or see
-> [docs/config.example.json](config.example.json) for a multi-provider config.
+Your library stays as plain Markdown under `~/.pith-wiki/wiki-data/`, and Pith never modifies or deletes your external original files.
 
-## 3. Ingest your first entry
+- **Watched folders (recommended for Obsidian / local note folders)**: open **Settings → Watched folders**, choose a folder (optionally mapping first-level subfolders into collections), preview the file count, and enable. Supports `.md`, `.txt`, `.pdf`, `.docx`, `.html`, `.eml`, and PNG/JPEG images (macOS Vision OCR). Monitor progress in **Dashboard**.
+- **Manual creation & chat**: click **`+`** next to Collections to create a Markdown Wiki entry directly, or paste images/screenshots into **Chat**.
+- **Integrations & scheduled tasks**: click **Skills & connections** or **Schedule** in the sidebar and sign in with an email verification code to unlock external MCP servers (`stdio` / Streamable HTTP / SSE), Feishu/Lark import, WeRead notes/shelf access, and scheduled digest tasks.
 
-Pick a markdown file worth "digesting" — a paper, a blog post, your own notes —
-and pipe it into `ingest`:
+---
+
+## 4. Search, Read, Graph & Cited Chat
+
+- **Global Search**: click the search icon in the top-left corner to browse your 10 most recent entries, filter by collection path or topic-grouped tags, and run on-demand full-text source search.
+- **Wiki + Source**: read hydrated Markdown entries by default, click **View original** to open the source in its default app, or inspect edit history and export copies.
+- **Knowledge Graph**: switch to **Graph** to explore entry links, filter by collection, and pin connected documents.
+- **Scoped Chat**: type **`@`** in the chat composer to pin a specific collection, folder, or document for the current turn, with clickable citations back to the Wiki or source anchor.
+
+---
+
+## 5. Optional: Read-Only MCP Server
+
+Expose your local Pith knowledge base to external MCP hosts (Claude Desktop, Cursor, etc.) over stdio without initializing a chat model:
 
 ```bash
-cat ./some-article.md | pith-wiki ingest --collection reading
+npm ci
+npm run build
+node dist/bin/pith-mcp.js
 ```
 
-Or pass `--file ./some-article.md`. On success it prints the new entry's id;
-the library lives at `~/.pith-wiki/wiki-data/` by default:
-
-```bash
-ls ~/.pith-wiki/wiki-data/reading/
-# → my-article-title.md   (id derived by the LLM, kebab-case)
-```
-
-Take a look at the hydrated entry:
-
-```bash
-cat ~/.pith-wiki/wiki-data/reading/my-article-title.md
-```
-
-The frontmatter has a `compressionRatio` field — exactly how much the original
-shrank.
-
-## 4. Retrieve
-
-```bash
-# Local keyword search; no LLM call.
-pith-wiki query "the core argument of that article you just ingested"
-
-# Or list everything in a collection
-pith-wiki list --collection reading
-
-# Or interactive REPL (asks the LLM, which auto-calls wiki_query)
-pith-wiki
-```
-
-In the REPL, just talk naturally. For example: "based on the notes in my
-`reading` collection, compare topic A vs topic B" — the LLM will auto-invoke
-`wiki_query` to pull relevant entries into context, then answer.
-
-## 5. Where next
-
-- **Auto-ingest a folder**? Add it to `watchDirs` (you may have already done
-  this during `init`). See `README §watchDirs`.
-- **Bulk ingest a whole directory**? `ingest --batch '<glob>'` or `--dir <folder>`.
-- **Switch providers / configure several**? See `README §multi-provider` and
-  [docs/config.example.json](config.example.json).
-- **Library got messy**? `pith-wiki doctor` scans for malformed frontmatter,
-  orphan links, duplicate ids.
-- **Where the project is headed**? [docs/roadmap.md](roadmap.md).
-- **Want to contribute**? [CONTRIBUTING.md](../CONTRIBUTING.md).
-
-## Install succeeded but something errors out?
-
-| Symptom | Usually means |
-|---|---|
-| `Error: API key required` | `~/.pith-wiki/.env` is missing or the key var name is wrong (DeepSeek uses `DEEPSEEK_API_KEY`). Rerun `pith-wiki init`. |
-| `command not found: pith-wiki` | Not globally installed. Either `npm install -g ./pith-wiki-*.tgz`, or use `node dist/bin/pith-wiki.js` from the cloned repo, or `npm link`. |
-| `tsc` complaints / weird ESM errors | Node version too old; need ≥ 20. Run `node --version`. |
-| `Failed to parse ~/.pith-wiki/config.json` | Invalid JSON in your config. Delete the file to fall back to defaults, then rerun `init`. |
-| `watch path outside read sandbox: /some/path` | The watch dir isn't in the read sandbox. `pith-wiki init --force --watch-dir /your/path` re-writes the config with the path also added to `additionalReadPaths`. |
-| `ingest` hangs a long time | Usually normal — DeepSeek takes 5–15s to hydrate a 5 KB article. Check progress in another terminal: `pith-wiki status`. |
-
-For anything not in this table, open a [GitHub issue](https://github.com/l-zhi/pith-wiki/issues).
+See [docs/config.md](config.md) for profile configuration and [docs/backup-recovery.md](backup-recovery.md) for backup & recovery workflows.

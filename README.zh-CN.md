@@ -1,14 +1,77 @@
-# pith
+# Pith
 
-[English](README.md)
+[English](README.md) · [5 分钟快速上手](docs/quickstart.zh-CN.md) · [下载最新版](https://github.com/l-zhi/pith-wiki/releases/latest) · [更新日志](CHANGELOG.md)
 
-本地优先的桌面知识工作区。复用已有 Markdown Wiki 和原文，检索、阅读、引用到 API 对话；资料处理与任务进度统一在仪表盘查看，输出与普通集合分开。
+[![Latest Release](https://img.shields.io/github/v/release/l-zhi/pith-wiki?style=flat-square)](https://github.com/l-zhi/pith-wiki/releases/latest)
+[![License](https://img.shields.io/badge/license-Apache%202.0-blue?style=flat-square)](LICENSE)
+[![macOS Signed & Notarized](https://img.shields.io/badge/macOS-Signed%20%26%20Notarized-black?style=flat-square)](https://github.com/l-zhi/pith-wiki/releases/latest)
 
-本分支正在实施桌面重构，完成范围以[执行清单](docs/refactor-execution-todo.md)及[实施记录](docs/refactor-progress.md)为准。自动测试通过不代表真实服务、签名安装和升级验收已完成。
+**本地优先的 LLM Wiki 桌面知识工作区。** 将原始文档（Markdown、PDF、DOCX、HTML、EML 与图片）整理为高密度、互相关联的纯 Markdown 知识库；通过关键词加权、主题标签与链接图谱检索，**无需向量数据库与 Embedding**。
+
+> 灵感来自 Karpathy 提出的 LLM Wiki 范式（[arXiv:2605.15184](https://arxiv.org/abs/2605.15184)）。所有知识均以纯 Markdown 文件保存在本地 `~/.pith-wiki/wiki-data/`，随时可用 Obsidian、VS Code 或任意编辑器打开，永不被平台锁定。
+
+![Pith 资料阅读与知识库](docs/screenshots/desktop-reader.png)
+
+---
+
+## 下载安装
+
+前往 [GitHub Releases 最新版本](https://github.com/l-zhi/pith-wiki/releases/latest) 下载桌面安装包：
+
+| 平台 | 安装包 | 状态 |
+| --- | --- | --- |
+| **macOS · Apple Silicon（M 系列）** | `Pith-<版本>-arm64.dmg` | 已通过 Developer ID 签名与苹果公证（推荐；本地 OCR 需 macOS 13+） |
+| **macOS · Intel** | `Pith-<版本>-x64.dmg` | 已通过 Developer ID 签名与苹果公证 |
+| **Windows · x64** | `Pith-Setup-<版本>.exe` | 实验性（未签名；暂未纳入 CI 与完整实机验收） |
+
+---
+
+## 核心特性
+
+- **纯 Markdown 知识库与原文分离** — 原始文件保持原样不改写，可选择仅收集原文或用模型脱水整理为结构化 Wiki，支持手写创建、人工编辑、历史版本与完整字节导出；Wiki 整理失败也不影响阅读与搜索原文。
+- **多格式解析与本机 OCR** — 监听本地文件夹（如 Obsidian Vault），支持按一级子目录自动划分集合；内置 `.md` / `.txt` / `.pdf` / `.docx` / `.html` / `.eml` 解析器，macOS 原生 Vision OCR 支持 PNG/JPEG 图片识字。
+- **快速全局搜索、主题标签与知识图谱** — 全局搜索默认展示最近 10 篇，支持按路径、主题分组多标签交集筛选及按需原文全文检索；WebGL 后台布局知识图谱支持集合过滤、弹性拖拽与点击固定关联面板。
+- **带引用的长上下文 AI 对话与识图** — 接入 DeepSeek、Qwen、OpenAI 及任意 OpenAI 兼容端点；支持 `@集合` / `@文章` 精确限定本轮检索范围、聊天粘贴/上传图片（视觉模型直传或 macOS 原生 OCR）、512K 默认上下文预算与自动摘要整理，默认开启出站敏感信息脱敏。
+- **统一任务仪表盘** — 在一个持久化队列中统一查看资料处理与定时任务进度，支持崩溃恢复、暂停/继续/取消、多选批量重试与忽略、6 列排序与组合筛选。
+- **飞书 / 微信读书 / MCP 接入与定时日报** — 接入飞书（官方 `lark-cli` 用户授权按需导入）、微信读书（官方 API Key 读取书架/划线/统计）、自定义 MCP 服务（stdio / Streamable HTTP / SSE，支持 JSON 批量导入与 OAuth）以及支持 IANA 时区与日历视图的定时任务，生成日报归入独立「输出」集合并保留可追溯原文引用。
+
+| 统一任务仪表盘 | 定时任务与运行日历 |
+| :---: | :---: |
+| ![Pith 任务仪表盘](docs/screenshots/desktop-dashboard.png) | ![Pith 定时任务](docs/screenshots/desktop-schedule.png) |
+
+| 飞书、微信读书与自定义 MCP 接入 |
+| :---: |
+| ![Pith 技能与接入](docs/screenshots/desktop-connections.png) |
+
+---
+
+## 数据保护与账号隐私
+
+- **零隐式覆盖、零数据绑定**：已有 Wiki 文件、frontmatter（含未知字段）、链接和原文 sidecar 在扫描、建索引和升级过程中逐字节保留；原文变化只提示，重新生成新版本需显式操作。
+- **本地能力完全离线可用**：资料浏览、搜索、阅读、编辑、知识图谱、仪表盘和历史会话均无需登录即可本地使用；断开飞书或微信读书仅停止远端调用，已落盘本地副本继续可读可搜可引用。
+- **可选 Pith 邮箱账号**：点击侧栏「技能与接入」「定时任务」或在「设置 → 个人资料」中通过六位邮箱验证码登录，即可解锁「技能与接入」与「定时任务」。邮箱仅用于 Pith 账号身份验证，本机会话经系统 `safeStorage` 加密存储，本地资料库始终保留在你的设备中。
+- **定时任务运行边界**：定时任务仅在桌面应用运行时触发；应用完全退出时不执行，重启后按补跑规则处理最近一次到期任务。
+
+---
+
+## 独立只读 MCP 服务端（可选）
+
+将你的本地 Pith 知识库以只读 MCP 协议暴露给 Claude Desktop、Cursor 等外部客户端（不初始化聊天模型）：
+
+```bash
+npm ci
+npm run build
+node scripts/smoke-mcp.mjs
+node dist/bin/pith-mcp.js
+```
+
+开发入口：`npm run mcp`，与桌面端共享同一 profile（`PITH_WIKI_HOME` 或 `~/.pith-wiki`）。
+
+---
 
 ## 从源码运行
 
-需要 Node 20 或更新版本，根目录和桌面端分别安装依赖：
+需要 **Node 20+**（macOS 原生 OCR 构建需 Xcode Command Line Tools），分别安装根目录与桌面端依赖：
 
 ```bash
 npm ci
@@ -17,37 +80,16 @@ export PITH_WIKI_HOME="$PWD/.pith-dev-profile"
 npm run dev
 ```
 
-根目录的 `dev` 现在启动 Electron 桌面应用。上例使用已被 Git 忽略的独立 profile；在同一终端运行桌面构建产物：
+构建并预览桌面端：
 
 ```bash
 npm run build --prefix desktop
 npm start
 ```
 
-配置和资料使用 `PITH_WIKI_HOME` 指定的 profile；未指定时，`npm run dev` 使用 `~/.pith-wiki-dev`，构建预览及安装版使用 `~/.pith-wiki`。API 配置通过设置页或该目录的 `config.json` 管理，没有 `.env`。改 profile 不会搬迁数据或重绑定旧配置路径，详见[配置说明](docs/config.zh-CN.md)和[安装说明](docs/install.zh-CN.md)。
+配置与 API 密钥保存在 profile 下的 `config.json`（权限 `0600`，没有 `.env` 文件）。未设置 `PITH_WIKI_HOME` 时，`npm run dev` 默认使用 `~/.pith-wiki-dev`，正式安装包使用 `~/.pith-wiki`。
 
-## 数据兼容
-
-- 已有 Wiki、原文 sidecar、路径和链接保留；扫描、索引及升级不触发旧 Wiki 重做。
-- 原文变化只提示，主动生成时另建 Wiki 版本。本轮不提供资料删除。
-- 断开飞书或微信读书后停止远端调用与导入，已落盘本地副本仍可阅读、检索和引用。
-- 旧会话仍可读，明确选择 API 后续聊，保留原消息和原模型信息。
-- 当前分支已退役终端 UI 和 Claude Code/Codex/pi CLI 聊天委托；不删除用户历史、已安装 npm 版本或飞书等业务 CLI。
-- macOS 是本轮完整验收平台，Windows 安装包及实机验收另期。
-
-## 独立 MCP 服务端
-
-面向其他 MCP 客户端的只读服务仍保留，不依赖旧聊天委托：
-
-```bash
-npm run build
-node scripts/smoke-mcp.mjs
-node dist/bin/pith-mcp.js
-```
-
-最后一条通过 stdio 提供 MCP 协议，不是交互终端。开发入口为 `npm run mcp`，使用同一 profile，本地检索不初始化模型客户端。
-
-## 开发与文档
+### 开发与测试命令
 
 ```bash
 npm test
@@ -57,12 +99,16 @@ npm run build
 npm run build --prefix desktop
 ```
 
-- [贡献与验证流程](CONTRIBUTING.md)
-- [旧会话继续](docs/session-api-continuation.md)、[对话预算](docs/conversation-context.md)
-- [备份恢复](docs/backup-recovery.md)、[输出文件](docs/output-files.md)
-- [MCP 接入](docs/mcp-client.md)、[飞书](docs/lark-client.md)、[微信读书](docs/weread-client.md)
-- [安全问题报告](SECURITY.md)
+---
 
-旧 CLI 用法和 PRD 保留为历史资料，其中的终端命令不适用于当前分支。
+## 文档导航
+
+- [5 分钟快速上手](docs/quickstart.zh-CN.md)（[English](docs/quickstart.md)）
+- [源码安装与验证说明](docs/install.zh-CN.md) · [配置说明](docs/config.zh-CN.md)
+- [备份与恢复](docs/backup-recovery.md) · [旧会话继续](docs/session-api-continuation.md) · [对话预算](docs/conversation-context.md) · [输出文件](docs/output-files.md)
+- [MCP 接入](docs/mcp-client.md) · [飞书接入](docs/lark-client.md) · [微信读书接入](docs/weread-client.md)
+- [产品路线图](docs/roadmap.md) · [贡献指南](CONTRIBUTING.md) · [安全问题报告](SECURITY.md)
+
+---
 
 [Apache 2.0](LICENSE) · Copyright (c) 2026 lizhi

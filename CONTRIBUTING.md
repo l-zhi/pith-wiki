@@ -12,7 +12,7 @@ discussion issue first so we can scope-check before you sink hours into it.
 - Doc improvements (typos, unclear sections, missing examples)
 - New `Likely next` items from [docs/roadmap.md](docs/roadmap.md) — leave a
   comment on the issue first so we don't both end up writing it
-- Platform fixes (especially Windows — see [ADR-0003](docs/adr/0003-windows-best-effort.md))
+- Platform fixes (especially Windows, which is currently experimental / best-effort)
 
 **Open an issue first**:
 
@@ -65,12 +65,6 @@ Run a single test file:
 ```bash
 npx vitest run tests/library.test.ts
 npx vitest run tests/library.test.ts -t "round-trip"   # filter by test name
-```
-
-Pipe stdin to a subcommand during dev (note the `--` separator for `npm run`):
-
-```bash
-cat ./paper.md | npm run dev -- ingest --collection tech
 ```
 
 ## Tests
@@ -136,14 +130,8 @@ auto-closes the issue when the commit lands on `main`.
 
 ## Domain Vocabulary
 
-When naming things in code or docs, check [CONTEXT.md](CONTEXT.md) first
-(if it exists — created lazily by the `/grill-with-docs` skill as we
-resolve domain terms). If your PR introduces a new domain concept, propose
+When naming things in code or docs, check [CONTEXT.md](CONTEXT.md) first. If your PR introduces a new domain concept, propose
 a glossary entry in the PR body so we don't end up with synonyms drift.
-
-For architectural decisions, browse [docs/adr/](docs/adr/) — if your PR
-contradicts an existing ADR, surface that explicitly. We can reopen the
-decision, but silent override leads to confused future readers.
 
 ## Security
 

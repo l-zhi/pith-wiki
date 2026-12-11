@@ -1,127 +1,59 @@
 # Roadmap
 
-pith-wiki is a solo-dev open-source tool. **No committed timeline.**
+Pith is a local-first desktop knowledge workspace built around the **LLM Wiki** workflow: turn raw documents into dense, linked Markdown entries stored in plain files on your machine, and retrieve them via keyword scoring, tag filters, and link traversal — **no embeddings or vector database required**.
 
-Priorities are set by reaction counts and discussion quality on the
-[issue tracker](https://github.com/l-zhi/pith-wiki/issues). This file is
-organized into three sections: **Likely next** (might land in the next minor
-version), **Maybe someday** (longer-term, contingent on real signal), and
-**Won't do** (kept here to prevent scope creep).
+> Solo-maintained open-source project — **no committed release dates**.
+> Priorities are guided by real usage feedback and [GitHub Issues](https://github.com/l-zhi/pith-wiki/issues).
+
+---
+
+## Shipped (v0.7.x – v0.8.x)
+
+- **Desktop-first workspace (macOS signed & notarized)**: unified chat (`PiCoreAgent`), knowledge library, global search, dashboard, interactive knowledge graph, skills & integrations, and scheduled tasks.
+- **Local-first data protection**: existing Markdown Wikis and frontmatter survive scans, indexing, and upgrades untouched; source edits only notify and never silently overwrite existing Wikis; v3 backup & recovery verification.
+- **Multi-format ingestion & local OCR**: `.md`, `.txt`, `.pdf`, `.docx`, `.html`, `.eml`, plus macOS Vision OCR for PNG/JPEG images and chat image attachments.
+- **Integrations & MCP**: external MCP client (`stdio`, Streamable HTTP, SSE, JSON import, OAuth), Feishu/Lark user-auth import, WeRead notes/shelf/stats integration, and an independent read-only `pith-mcp` server.
+- **Scheduled tasks & daily outputs**: cron/one-time rules with IANA time zones, calendar agenda view, dedicated Output section, and traceable source citations.
 
 ---
 
 ## Likely next
 
-Directions that might make it into the next minor version. To push for any of
-these, +1 the corresponding issue or open one with your specific use-case —
-concrete demand gets prioritized.
+High-value improvements for everyday desktop workflows:
 
-| Topic | One-liner | Tracking issue |
-|---|---|---|
-| URL fetching | `--url` actually issues HTTP, runs readability to extract main text (currently it only tags the source field) | _none — open one to push_ |
-| `pith-wiki update <id>` | Re-hydrate from new raw text, overwrite the entry, preserve backlinks | _none_ |
-| `pith-wiki rename <old> <new>` | When renaming an id, also fix every `links:` reference across the wiki | _none_ |
-| Auto-fill `[[concept-id]]` links | Scan body for `[[xxx]]` markers, reconcile with the `links:` field, auto-add missing ones (today `doctor` only reports, doesn't fix) | _none_ |
-| `/save <name>` / `/load <name>` | Persist + resume REPL conversations | _none_ |
-| `doctor --fix` | Today's `doctor` is read-only; add an interactive fix mode (per-problem approval, same `[y/N/a]` UX as `write_file`) | _none_ |
-
-> These are what the maintainer considers most likely to be the next step,
-> but **no timeline is committed.** Wait for issue discussion / +1s / user PRs
-> before any priority is locked in.
+| Area | Direction |
+| --- | --- |
+| **Zero-friction local import** | Drag-and-drop files or pick individual files directly in the app to ingest into a collection (without first configuring a watched folder) |
+| **Safe document removal** | Explicit, confirmed delete / remove action for Wiki entries and outputs (without touching external original files) |
+| **Web URL capture** | Fetch and extract readable article text from a pasted URL into a source + optional Wiki entry |
+| **Full English UI polish** | Finish extracting remaining hardcoded Chinese strings in renderer views and native main-process dialogs |
+| **Windows parity & signing** | Add Windows CI coverage, real-device acceptance, code signing, in-app updates, and cross-platform OCR fallback |
+| **Real-world sync & edge cases** | Real iCloud placeholder download verification, remote permission-revocation sync, and N→N+1 upgrade rehearsal across devices |
 
 ---
 
 ## Maybe someday
 
-Long-term directions. Generally not actively pursued unless a real use-case
-drives them — explanations for the conservatism follow each item.
+Directions we keep conservative until clear real-world demand emerges:
 
-### HTTP REST interface
-
-Letting pith-wiki be called by remote services (VS Code plugin, web frontend,
-clients in other languages). Not hard to design (wrap with Fastify / Hono),
-but **it changes the project positioning**: from "personal CLI" to "deployable
-service" doubles engineering scope (auth, TLS, concurrency, logging, monitoring).
-
-**Trigger**: someone clearly says "I want to call pith-wiki remotely in use-case
-X" and the requirements are nailed down in an issue.
-
-### BM25 scoring
-
-Today's retrieval is `2*title + 2*tags + summary + 0.5*content` keyword
-weighting + BFS link expansion. BM25 is more precise on large libraries (5000+
-entries).
-
-**Trigger**: someone with a 1k+ entry library reports a retrieval-precision
-issue, and the issue gives a concrete counter-example of "BM25 would fix this
-specific query".
-
-### Synonym dictionary
-
-`<wikiRoot>/.synonyms.yml` to group "agent / 智能体 / agent loop" together.
-Substitution happens at tokenize time.
-
-**Trigger**: BM25 hasn't solved a remaining precision problem, or someone reports
-mixed Chinese/English retrieval issues.
-
-### Embedding hybrid retrieval (deliberate restraint)
-
-Vector retrieval + keyword + link traversal, merged three ways. But the project
-philosophy (PRD §1.2) is explicitly "after hydration to Markdown, keywords are
-enough" — adding embeddings contradicts that.
-
-**Trigger**: someone shows on a real library (not a toy demo) that "no keyword
-tweak finds this entry" but embedding does. Not a "theoretically better" argument.
-
-### Web UI (does not replace the CLI)
-
-A read-only entry browser + graph view, served on a local HTTP endpoint.
-**Not** for editing (Obsidian / VS Code stay the editors), **not** for chat
-(REPL stays the chat).
-
-**Trigger**: graph view is a real request raised ≥ 3 times.
-
-### Team collaboration
-
-Multi-user RBAC, Git backend, collection namespacing. Would deform the entire
-architecture (v0 is a single-machine single-user filesystem model).
-
-**Trigger**: a concrete team use-case with a maintainer willing to own the
-ongoing burden.
+- **BM25 / synonym tuning**: if users with 5,000+ entries demonstrate concrete recall issues that keyword weighting + BFS link traversal cannot solve.
+- **Optional hybrid embeddings**: strictly opt-in if ever added; plain Markdown + keyword + link graph remains the zero-dependency default.
+- **Cross-device sync / hosted features**: optional sync or team workflows only if they preserve local-first plain-Markdown ownership.
+- **Automated `[[concept-id]]` link reconciliation & rename**: keep frontmatter `links:` and body wikilinks synchronized when renaming or refactoring entries.
 
 ---
 
 ## Won't do
 
-PRs in these directions won't be accepted, to avoid wasting contributors' time:
+To keep Pith focused, fast, and maintainable:
 
-- ❌ **Replace Notion / Obsidian** — they have full GUIs + plugin ecosystems
-  that can't be matched and shouldn't be. pith-wiki is **complementary** to
-  Obsidian (Obsidian for editing, pith-wiki for hydration + retrieval).
-- ❌ **AI-driven writing platform** — pith-wiki is a knowledge base, not a
-  content generator.
-- ❌ **Enterprise knowledge base** — compliance / SSO / audit requirements
-  would deform the architecture.
-- ❌ **Generic RAG framework** — the project philosophy runs opposite to
-  "general RAG". For general RAG use LangChain / LlamaIndex.
-- ❌ **GUI client** — Electron / Tauri clients. Cross-platform maintenance
-  cost too high for the benefit.
-- ❌ **Multi-language SDKs** — Python / Go / Rust clients. The CLI + the
-  persistent file format already work as a cross-language protocol; fork
-  for language bindings.
+- ❌ **Replace Obsidian or Notion as a full block/canvas editor** — Pith complements Markdown editors by focusing on ingestion, hydration, retrieval, AI synthesis, and scheduled workflows.
+- ❌ **Generic RAG framework** — use LangChain / LlamaIndex if you want a programmable RAG library.
+- ❌ **Arbitrary in-process JS plugins** — extensions stay declarative (skills + MCP servers with explicit process/network boundaries).
+- ❌ **Silent cloud lock-in** — your knowledge base remains readable plain Markdown files on disk, even if you disconnect every external service or stop using Pith.
 
 ---
 
-## Want to push a direction?
+## Want to suggest something?
 
-[Open an issue](https://github.com/l-zhi/pith-wiki/issues/new?template=feature.md) with:
-
-- Your specific use-case (not "the feature would be more complete")
-- Your current workaround and its pain points
-- A proposed CLI / API shape
-
-Or comment on an existing issue with +1 and your specific scenario — real
-signals get prioritized.
-
-[Bug reports](https://github.com/l-zhi/pith-wiki/issues/new?template=bug.md)
-always get fast-tracked.
+Open an issue on [GitHub Issues](https://github.com/l-zhi/pith-wiki/issues) with your concrete workflow and pain point, or upvote existing discussions. Bug reports with reproduction steps are always prioritized.

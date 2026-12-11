@@ -1,14 +1,77 @@
-# pith
+# Pith
 
-[中文](README.zh-CN.md)
+[中文文档](README.zh-CN.md) · [5-Minute Quickstart](docs/quickstart.md) · [Download Latest Release](https://github.com/l-zhi/pith-wiki/releases/latest) · [Changelog](CHANGELOG.md)
 
-A local-first desktop knowledge workspace. Read existing Markdown Wikis and original documents, search and cite them in API-powered conversations, and manage processing and scheduled tasks from one dashboard. Outputs stay separate from source collections.
+[![Latest Release](https://img.shields.io/github/v/release/l-zhi/pith-wiki?style=flat-square)](https://github.com/l-zhi/pith-wiki/releases/latest)
+[![License](https://img.shields.io/badge/license-Apache%202.0-blue?style=flat-square)](LICENSE)
+[![macOS Signed & Notarized](https://img.shields.io/badge/macOS-Signed%20%26%20Notarized-black?style=flat-square)](https://github.com/l-zhi/pith-wiki/releases/latest)
 
-This branch is implementing the desktop-first refactor. The plan and remaining acceptance work are tracked in [the execution checklist](docs/refactor-execution-todo.md) and [progress log](docs/refactor-progress.md). Passing automated tests does not establish signed-installation or real-service acceptance.
+**A local-first LLM Wiki desktop workspace.** Turn raw documents (Markdown, PDF, DOCX, HTML, EML, and images) into dense, linked Markdown entries on your own disk — retrieve by keyword scoring, topic-grouped tags, and link traversal, **with no embeddings and no vector database**.
 
-## Run from source
+> Inspired by the Karpathy-style LLM Wiki architecture ([arXiv:2605.15184](https://arxiv.org/abs/2605.15184)). Your knowledge stays as plain Markdown files in `~/.pith-wiki/wiki-data/` — readable in Obsidian, VS Code, or any editor, forever.
 
-Requires Node 20 or newer. Install both dependency trees:
+![Pith Wiki Reader and Library](docs/screenshots/desktop-reader.png)
+
+---
+
+## Download
+
+Get the latest desktop installer from [GitHub Releases](https://github.com/l-zhi/pith-wiki/releases/latest):
+
+| Platform | Package | Status |
+| --- | --- | --- |
+| **macOS · Apple Silicon (M-series)** | `Pith-<version>-arm64.dmg` | Signed & Apple notarized (recommended, macOS 13+ for local OCR) |
+| **macOS · Intel** | `Pith-<version>-x64.dmg` | Signed & Apple notarized |
+| **Windows · x64** | `Pith-Setup-<version>.exe` | Experimental (unsigned; not yet in CI / full device acceptance) |
+
+---
+
+## Core Capabilities
+
+- **Plain-Markdown LLM Wiki & Original Source Separation** — Keep original files untouched while optionally hydrating them into structured Markdown Wikis with frontmatter, tags, links, edit history, and one-click export. Failed Wiki jobs never discard collected sources.
+- **Multi-Format Ingestion & Local OCR** — Watch local folders (such as an Obsidian vault) and map first-level subfolders into collections. Built-in parsers for `.md`, `.txt`, `.pdf`, `.docx`, `.html`, `.eml`, plus native macOS Vision OCR for PNG/JPEG images.
+- **Fast Search, Tag Filters & Knowledge Graph** — Global search opens with your 10 most recent items, supports collection path + topic-grouped multi-tag filters and on-demand full-text source search. Explore links in an interactive WebGL knowledge graph.
+- **Cited AI Chat with Long Context & Image Input** — Works with DeepSeek, Qwen, OpenAI, or any OpenAI-compatible API. Scope answers explicitly with `@collection` / `@entry`, paste or upload up to 4 images per message (vision models or macOS OCR), with a 512K default context budget, automatic history summarization, and an outbound secret filter on by default.
+- **Unified Task Dashboard** — Monitor file ingestion and scheduled runs in one persistent queue with crash recovery, pause/resume/cancel, batch retry/ignore, sorting, and filtering.
+- **Integrations, MCP & Scheduled Digests** — Connect Feishu/Lark (official CLI user OAuth), WeRead (official API Key for shelves, highlights, and stats), custom MCP servers (`stdio` / Streamable HTTP / SSE with JSON import and OAuth), and automated cron digests with an interactive calendar and dedicated Output collection.
+
+| Task Dashboard | Scheduled Tasks & Calendar |
+| :---: | :---: |
+| ![Pith Dashboard](docs/screenshots/desktop-dashboard.png) | ![Pith Schedule](docs/screenshots/desktop-schedule.png) |
+
+| Skills, Feishu, WeRead & MCP Connections |
+| :---: |
+| ![Pith Connections](docs/screenshots/desktop-connections.png) |
+
+---
+
+## Local-First Guarantees & Account Privacy
+
+- **Zero lock-in, zero silent overwrites**: Existing Wiki files, frontmatter (including unknown fields), links, and source sidecars remain untouched across scans, indexing, and upgrades. Source changes only notify; generating a new Wiki version is always explicit.
+- **Offline local workspace**: Reading, browsing, searching, editing, graph exploration, task management, and chat history work locally without signing in. Disconnecting Feishu or WeRead stops remote calls while keeping committed local copies readable and searchable.
+- **Optional Pith email account**: Signing in via email verification code (in **Settings → Personal details**, or by clicking **Skills & connections** / **Schedule** in the sidebar) unlocks the **Skills & connections** and **Schedule** views. Your email is used solely for account verification; sessions are encrypted with OS `safeStorage`, and your local knowledge base stays offline on your machine.
+- **Scheduled task boundary**: Pith is a desktop-local app — scheduled tasks run only while the desktop engine is running, with catch-up rules on relaunch.
+
+---
+
+## Optional Read-Only MCP Server
+
+Expose your local Pith knowledge base to external MCP hosts (Claude Desktop, Cursor, etc.) over stdio without initializing a chat model:
+
+```bash
+npm ci
+npm run build
+node scripts/smoke-mcp.mjs
+node dist/bin/pith-mcp.js
+```
+
+Development entry: `npm run mcp`. It shares the same profile (`PITH_WIKI_HOME` or `~/.pith-wiki`).
+
+---
+
+## Run from Source
+
+Requires **Node 20+** (and Xcode Command Line Tools on macOS for native OCR). Install both dependency trees:
 
 ```bash
 npm ci
@@ -17,37 +80,16 @@ export PITH_WIKI_HOME="$PWD/.pith-dev-profile"
 npm run dev
 ```
 
-The root `dev` command starts Electron with the isolated, Git-ignored profile selected above. To use a built desktop in the same terminal:
+To run a production preview from source:
 
 ```bash
 npm run build --prefix desktop
 npm start
 ```
 
-Configuration and data use the profile selected by `PITH_WIKI_HOME`. Without it, `npm run dev` uses `~/.pith-wiki-dev`; built previews and installed applications use `~/.pith-wiki`. Configure API credentials through Settings or the profile's `config.json`; there is no `.env` file. Changing profiles does not move data or rebind old configuration paths. See [configuration](docs/config.md) and use an isolated profile for compatibility checks.
+Configuration and credentials are stored in the profile's `config.json` (mode `0600`; there is no `.env` file). Without `PITH_WIKI_HOME`, `npm run dev` defaults to `~/.pith-wiki-dev`, while packaged apps use `~/.pith-wiki`.
 
-## Compatibility
-
-- Existing Wiki files, source sidecars, paths and links are preserved. Scanning, indexing and upgrading do not regenerate old Wikis.
-- Source changes are reported; generating a new Wiki version is explicit. This release scope has no document deletion feature.
-- Disconnecting Feishu or WeRead stops remote calls and imports; committed local copies remain readable and searchable.
-- Legacy conversations remain readable. Choose an API model explicitly before continuing them; original messages and model metadata remain intact.
-- Terminal UI and chat delegation to Claude Code, Codex and pi CLI are retired in this branch. Existing installed npm releases, user histories and external business CLIs are untouched.
-- macOS is the full acceptance target; Windows packaging and device testing are a later batch.
-
-## Optional MCP server
-
-The read-only service for external MCP hosts remains available, independently of desktop chat:
-
-```bash
-npm run build
-node scripts/smoke-mcp.mjs
-node dist/bin/pith-mcp.js
-```
-
-The last command speaks MCP over stdio; it is not an interactive shell. Development entry: `npm run mcp`. It uses the same profile and does not initialize a model client for local retrieval.
-
-## Development and documentation
+### Verification commands
 
 ```bash
 npm test
@@ -57,8 +99,16 @@ npm run build
 npm run build --prefix desktop
 ```
 
-See [CONTRIBUTING.md](CONTRIBUTING.md), [source installation](docs/install.zh-CN.md), [session continuation](docs/session-api-continuation.md), [conversation budgets](docs/conversation-context.md), [backup and recovery](docs/backup-recovery.md), [MCP connections](docs/mcp-client.md), [Feishu](docs/lark-client.md), [WeRead](docs/weread-client.md), and [security reporting](SECURITY.md).
+---
 
-Old CLI references in historical PRDs and usage documents describe earlier releases, not the current entry points.
+## Documentation
+
+- [5-Minute Quickstart](docs/quickstart.md) ([中文](docs/quickstart.zh-CN.md))
+- [Configuration Reference](docs/config.md) ([中文](docs/config.zh-CN.md))
+- [Backup & Recovery](docs/backup-recovery.md) · [Session Continuation](docs/session-api-continuation.md) · [Conversation Context Budgets](docs/conversation-context.md)
+- [MCP Connections](docs/mcp-client.md) · [Feishu / Lark](docs/lark-client.md) · [WeRead](docs/weread-client.md)
+- [Roadmap](docs/roadmap.md) · [Contributing](CONTRIBUTING.md) · [Security Policy](SECURITY.md)
+
+---
 
 [Apache 2.0](LICENSE) · Copyright (c) 2026 lizhi

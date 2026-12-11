@@ -90,6 +90,7 @@ docs/refactor-module-contracts.md
 docs/refactor-plan-for-confirmation.md
 docs/refactor-test-report.md
 docs/legacy-library-inspection.md
+docs/email-account-integration.md
 # Dev guide for Claude Code working inside this repo. References docs/agents/
 # + docs/adr/ paths that don't exist on the public side, so we keep it local-only.
 CLAUDE.md

@@ -1,107 +1,85 @@
-# Quickstart — 5 分钟入门
+# 5 分钟快速上手 Pith
 
 > English version → [quickstart.md](./quickstart.md)
 
-从 0 到第一条入库 entry。完整文档去 [README.md](../README.md)；这里只走主路。
+从下载安装到完成你的第一轮知识检索与 AI 对话。
 
-## 1. 安装
+---
 
-```bash
-npm install -g pith-wiki
-```
+## 1. 下载并安装
 
-需要 **Node ≥ 20**。
+前往 [GitHub Releases 最新版本](https://github.com/l-zhi/pith-wiki/releases/latest) 下载桌面安装包：
 
-## 2. 拿个 API key
+- **macOS（Apple Silicon M 系列，推荐）**：下载 `Pith-<版本>-arm64.dmg`
+- **macOS（Intel）**：下载 `Pith-<版本>-x64.dmg`
+- **Windows x64（实验性 / 未签名）**：下载 `Pith-Setup-<版本>.exe`
 
-pith-wiki 走 OpenAI-compatible 协议，任何同协议的服务都能用。最便宜的选择是
-[DeepSeek](https://platform.deepseek.com/api_keys)（`deepseek-chat` 输入约
-$0.27 / 1M tokens）。注册拿 key，然后跑交互式 `init`——它会让你选 provider、
-写最小化 `.env`、可选写 `config.json`：
+> macOS 安装包已通过 Apple Developer ID 签名与公证，拖入「应用程序」即可直接打开；本地图片 OCR 需要 **macOS 13+**。
+> 如需从源码运行，请查看 [源码安装说明](install.zh-CN.md)。
 
-```bash
-pith-wiki init
-# 提问顺序：
-#   Select an LLM provider:  [1] DeepSeek (default)  [2] OpenAI  ...
-#   Enter your DeepSeek API key:  sk-xxxxxxxxxxxxxxxx
-#   Auto-watch directory (optional):  ~/Obsidian   (回车跳过)
-#   Scan existing files now? [Y/n]  Y
-```
+---
 
-任何一步回车都跳过 / 用默认。非交互一行（CI / 自动化）：
+## 2. 配置模型 API（或先离线浏览）
 
-```bash
-pith-wiki init --provider deepseek \
-               --api-key sk-xxxxxxxxxxxxxxxx \
-               --no-prompt
-```
+首次启动 Pith 会弹出模型引导窗口：
 
-> 想用别的 provider（Qwen / OpenAI / OpenRouter / 本地 Ollama …）？交互式 init
-> 时直接挑，或者参考 [docs/config.example.json](config.example.json) 写多 provider 配置。
+1. 选择服务商：**DeepSeek**、**Qwen（通义千问）**、**OpenAI**，或选择「其他」填写任意 OpenAI 兼容服务（如火山引擎 Ark、OpenRouter、本地 Ollama）。
+2. 粘贴 API Key 并点击开始使用。配置会以 `0600` 权限保存在本地 `~/.pith-wiki/config.json`（没有 `.env` 文件）。
+3. 如果你只想先看已有本地资料，可以直接点 **「先浏览本地资料」**（或按 `Esc` 跳过），之后随时在左下角 **「设置 → 渠道与模型」** 中配置或测试连接。
 
-## 3. 入库第一条
+> 聊天模型与 Wiki 整理模型可以在设置里分开配置（例如对话用主力模型，批量资料整理用低成本模型）。
 
-挑一个你想"消化"的 markdown 文件（一篇 paper、一篇博客、自己的笔记都行），
-管道送进 `ingest`：
+---
 
-```bash
-cat ./some-article.md | pith-wiki ingest --collection reading
-```
+## 3. 导入你的第一批资料
 
-或者 `--file ./some-article.md`。成功会输出新 entry 的 id；库默认落在
-`~/.pith-wiki/wiki-data/`：
+目前有三种常用方式把资料接入 Pith（所有数据均以纯 Markdown 保存在本地 `~/.pith-wiki/wiki-data/`，不会改写你的原始文件）：
 
-```bash
-ls ~/.pith-wiki/wiki-data/reading/
-# → my-article-title.md   (id 由 LLM 派生，kebab-case)
-```
+### 方式 A：监听本地文件夹（推荐，适合 Obsidian / 笔记库）
+1. 点击左下角进入 **「设置 → 监听文件夹」**，添加一个本地目录（例如你的 Obsidian Vault 或论文收藏夹）。
+2. 可选择固定归属集合，或开启 **「包含子文件夹 + 按一级子文件夹划分集合」**，先预览待扫描文件数再保存生效。
+3. 支持 `.md`、`.txt`、`.pdf`、`.docx`、`.html`、`.eml` 以及 PNG/JPEG 图片（macOS 原生 Vision OCR）。
+4. 你可以选择「仅收集原文」或「自动整理为 Wiki」——在 **「仪表盘」** 中可实时查看处理进度、暂停、重试或忽略任务。
 
-打开 entry 看看脱水成什么样：
+### 方式 B：手写或对话入库
+- 点击左侧栏「集合」右侧的 **`+`** 按钮直接新建一篇本地 Markdown Wiki。
+- 在 **「聊天」** 中粘贴图片/截图或让助手整理当前对话并生成知识条目。
 
-```bash
-cat ~/.pith-wiki/wiki-data/reading/my-article-title.md
-```
+### 方式 C：接入飞书、微信读书或外部 MCP
+- 点击左侧栏 **「技能与接入」** 或 **「定时任务」**，按弹窗指引通过邮箱验证码登录 Pith 账号即可解锁。
+- 登录后可连接 **飞书**（基于官方 `lark-cli` 用户授权按需导入）、**微信读书**（官方 API Key 读取书架/划线/想法）或通过 JSON 批量导入自定义 **MCP 服务**，并创建每日/每周 **定时日报**。
 
-`frontmatter` 里有 `compressionRatio` —— 原文压到了几分之几，肉眼可见。
+---
 
-## 4. 查回来
+## 4. 搜索、阅读、图谱与带引用对话
+
+- **全局搜索**：点击左上角放大镜图标，默认展示最近收录的 10 篇资料，支持按路径、主题分组标签和多标签交集筛选，并可按需展开原文全文搜索。
+- **原文与 Wiki 双视图**：点击集合中的资料默认阅读整理后的 Wiki；点击顶部「查看原文」可直接用系统默认应用打开原件（macOS 还可在更多菜单选择指定应用）。
+- **知识图谱**：点击左侧 **「图谱」** 查看文章之间的引用关联，支持按集合过滤、点击固定关联面板与拖拽回弹。
+- **范围限定对话**：在聊天输入框使用 **`@`** 指定某个集合、文件夹或具体文章作为本轮检索范围，回答会自动附带可点击定位的引用卡片。
+
+---
+
+## 5. 可选：作为只读 MCP 服务端接入其他 AI 客户端
+
+如果你希望在 Claude Desktop、Cursor 或其他 MCP 客户端中检索 Pith 本地知识库，可运行随仓库附带的独立只读 MCP 服务：
 
 ```bash
-# 本地关键词检索（无 LLM 调用）
-pith-wiki query "你刚 ingest 那篇文章的核心观点"
-
-# 或者列全部 entries
-pith-wiki list --collection reading
-
-# 或者交互式 REPL（一边问，一边让 LLM 自动调 wiki_query）
-pith-wiki
+npm ci
+npm run build
+node dist/bin/pith-mcp.js
 ```
 
-REPL 里直接用自然语言聊。例如："基于我 reading collection 里的笔记，对比一下
-[topic A] 和 [topic B]" —— LLM 会自动调 `wiki_query` 拉相关 entries 拼上下文，
-再回答。
+详见 [README.zh-CN.md](../README.zh-CN.md) 与 [配置说明](config.zh-CN.md)。
 
-## 5. 接下来去哪
+---
 
-- **想自动入库**？把笔记目录配进 `watchDirs`（init 时可能已经做过了）。详见
-  README §watchDirs。
-- **想批量入库一整个目录**？`ingest --batch '<glob>'` 或 `--dir <folder>`。
-- **想换 provider 或同时配多个**？看 README §多 provider +
-  [docs/config.example.json](config.example.json)。
-- **库脏了想检体检**？`pith-wiki doctor` 扫一遍格式错误、孤儿链接、重复 id。
-- **想知道项目要往哪走**？[docs/roadmap.md](roadmap.md)。
-- **想贡献**？[CONTRIBUTING.md](../CONTRIBUTING.md)。
+## 常见问题
 
-## 装好却报错？
-
-| 现象 | 多半是 |
-|---|---|
-| `Error: API key required` | `~/.pith-wiki/.env` 没建好，或 key 名字写错（DeepSeek 用 `DEEPSEEK_API_KEY`）。重跑 `pith-wiki init`。 |
-| `command not found: pith-wiki` | 没全局装。要么 `npm install -g ./pith-wiki-*.tgz`，要么从源码用 `node dist/bin/pith-wiki.js`，要么 `npm link`。 |
-| `tsc` 报一堆类型错 / 诡异 ESM 报错 | Node 版本太低，需要 ≥ 20。`node --version` 看一下。 |
-| `Failed to parse ~/.pith-wiki/config.json` | `config.json` 写错了。删掉这个文件让默认值兜底，再 `pith-wiki init` 重写。 |
-| `watch path outside read sandbox: /some/path` | watch 目录不在读取沙箱里。`pith-wiki init --force --watch-dir /your/path` 会重写 config，把这个路径同时加进 `additionalReadPaths`。 |
-| ingest 卡很久 | 大概率正常——DeepSeek 在 hydrate 一篇 5KB 文章要 5–15 秒。另开终端 `pith-wiki status` 看进度。 |
-
-碰到不在列表里的报错，去 [GitHub Issues](https://github.com/l-zhi/pith-wiki/issues)
-开一个 bug。
+| 现象 | 排查方式 |
+| --- | --- |
+| 不想配置 API Key 也能打开吗？ | 可以。首启弹窗点击「先浏览本地资料」或按 `Esc`，可离线阅读和搜索本地已有资料。 |
+| 定时任务关掉软件还会跑吗？ | 不会。Pith 是纯本地应用，定时任务仅在桌面应用运行时触发；重新打开后会按补跑规则处理最近一次到期任务。 |
+| 断开飞书或微信读书后，已导入的笔记会丢吗？ | 不会。断开仅停止远端调用与新导入，已落盘的本地副本继续可读、可搜、可引用。 |
+| 升级新版前如何备份数据？ | 在 **「设置 → 通用 / 高级维护」** 中点击「创建备份」，或在升级安装时按提示自动备份并校验；详见 [备份与恢复](backup-recovery.md)。 |
+| 遇到其他问题？ | 欢迎在 [GitHub Issues](https://github.com/l-zhi/pith-wiki/issues) 提交反馈。 |
