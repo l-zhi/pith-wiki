@@ -41,16 +41,17 @@ export function installAccountFixture({ failFirstSend = true }: { failFirstSend?
   };
 }
 
+const gatedButtons = `Array.from(document.querySelectorAll('aside > div:nth-child(2) > button')).filter(e =>
+  ['Skills & connections', 'Schedule', '技能与接入', '定时任务'].includes(e.querySelector('span:nth-child(2)')?.textContent?.trim() ?? ''))`;
+
 const hasAccountTabs = (js: (code: string) => Promise<any>) => js(`(() => {
-  const labels = Array.from(document.querySelectorAll('aside > div:nth-child(2) > button')).map(e => e.querySelector('span:nth-child(2)')?.textContent?.trim());
-  const hasSkills = labels.some(text => text === 'Skills & connections' || text === '技能与接入');
-  const hasSchedule = labels.some(text => text === 'Schedule' || text === '定时任务');
-  return hasSkills && hasSchedule;
+  const buttons = ${gatedButtons};
+  return buttons.length === 2 && buttons.every(e => !e.hasAttribute('data-account-locked'));
 })()`);
 
 const hasNoAccountTabs = (js: (code: string) => Promise<any>) => js(`(() => {
-  const labels = Array.from(document.querySelectorAll('aside > div:nth-child(2) > button')).map(e => e.querySelector('span:nth-child(2)')?.textContent?.trim());
-  return !labels.some(text => ['Skills & connections', 'Schedule', '技能与接入', '定时任务'].includes(text ?? ''));
+  const buttons = ${gatedButtons};
+  return buttons.length === 2 && buttons.every(e => e.getAttribute('data-account-locked') === 'true');
 })()`);
 
 const setInputValue = (js: (code: string) => Promise<any>, selector: string, value: string) => js(`(() => {
@@ -116,7 +117,12 @@ export async function checkEmailSignIn(probe: {
     .map(button => /Resend in (\\d+) s/.exec(button.textContent)).find(Boolean)?.[1] ?? 0)`);
   const localName = '本地昵称 · Review';
   assert(await showsIdentity(localName));
-  assert.equal(await hasNoAccountTabs(js), true, 'Unsigned-in sidebar hides skills and schedule');
+  assert.equal(await hasNoAccountTabs(js), true, 'Unsigned-in sidebar shows skills and schedule as locked');
+  await js("Array.from(document.querySelectorAll('aside button')).find(e=>/^(定时任务|Schedule)$/.test(e.textContent.trim())).click()");
+  await until(() => exists('.account-gate-dialog[open]'), 'Clicking a locked tab opens the sign-in dialog');
+  assert.equal(await exists('.pith-schedule'), false, 'Locked schedule view does not render before sign-in');
+  await js("document.querySelector('.account-gate-dialog .account-gate-header button').click()");
+  await until(() => js("!document.querySelector('.account-gate-dialog[open]')"), 'Closing sign-in dialog returns to Settings');
   assert.equal(await exists('.profile-account-hint'), true, 'Unsigned-in profile shows unlock hint');
   assert.equal(await exists(emailField), false);
   await button('Register / sign in with email');

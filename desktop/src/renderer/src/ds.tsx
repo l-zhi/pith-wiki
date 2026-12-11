@@ -552,6 +552,8 @@ export function SidebarItem({
   icon,
   children,
   count,
+  trailing,
+  locked = false,
   title,
   selected = false,
   dotTone,
@@ -562,6 +564,8 @@ export function SidebarItem({
   icon?: React.ReactNode;
   children: React.ReactNode;
   count?: number | null;
+  trailing?: React.ReactNode;
+  locked?: boolean;
   title?: string;
   selected?: boolean;
   dotTone?: string;
@@ -576,6 +580,8 @@ export function SidebarItem({
       type="button"
       title={title}
       aria-current={selected ? 'page' : undefined}
+      aria-haspopup={locked ? 'dialog' : undefined}
+      data-account-locked={locked ? 'true' : undefined}
       onClick={onClick}
       onContextMenu={onContextMenu}
       onMouseEnter={() => setHover(true)}
@@ -642,6 +648,19 @@ export function SidebarItem({
           }}
         >
           {count}
+        </span>
+      )}
+      {trailing && (
+        <span
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            flex: 'none',
+            color: selected ? 'var(--text-on-accent)' : 'var(--text-tertiary)',
+            opacity: selected ? 0.85 : 0.8,
+          }}
+        >
+          {trailing}
         </span>
       )}
     </button>

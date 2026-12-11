@@ -333,9 +333,15 @@ async function main() {
     assert.equal(await js("!!document.activeElement?.closest('[role=dialog]')"), true);
     await press('Escape', 27);
     await until(() => has('.sidebar-settings', 'Local library'), 'Keyless sidebar identifies local browsing');
-    assert.deepEqual(await js("Array.from(document.querySelectorAll('aside > div:nth-child(2) > button')).slice(0,3).map(e=>e.querySelector('span:nth-child(2)')?.textContent)"),
-      ['Chat', 'Dashboard', 'Graph'], 'Unsigned-in sidebar hides account-gated navigation entries');
-    assert.equal(await js("Array.from(document.querySelectorAll('aside button')).some(e=>/^(Skills & connections|Schedule|技能与接入|定时任务)$/.test(e.textContent.trim()))"), false);
+    assert.deepEqual(await js("Array.from(document.querySelectorAll('aside > div:nth-child(2) > button')).slice(0,5).map(e=>e.querySelector('span:nth-child(2)')?.textContent)"),
+      ['Chat', 'Dashboard', 'Graph', 'Skills & connections', 'Schedule'], 'Unsigned-in sidebar keeps skills and schedule visible');
+    assert.deepEqual(await js("Array.from(document.querySelectorAll('aside > div:nth-child(2) > button')).slice(3,5).map(e=>e.getAttribute('data-account-locked'))"),
+      ['true', 'true'], 'Unsigned-in skills and schedule entries are marked locked');
+    await js("Array.from(document.querySelectorAll('aside button')).find(e=>/^(定时任务|Schedule)$/.test(e.textContent.trim())).click()");
+    await until(() => js("!!document.querySelector('.account-gate-dialog[open]')"), 'Clicking locked Schedule opens sign-in guide dialog');
+    assert.equal(await js("!!document.querySelector('.pith-schedule')"), false, 'Schedule view stays blocked before sign-in');
+    await press('Escape', 27);
+    await until(() => js("!document.querySelector('.account-gate-dialog[open]')"), 'Escape closes sign-in guide dialog');
     assert.equal(await js("Array.from(document.querySelectorAll('aside button')).some(e=>/^(Memory|All documents|Inbox|任务中心|记忆|全部资料)$/.test(e.textContent))"), false);
     assert.equal(await js("(()=>{const divider=document.querySelector('aside [role=separator]');return !!divider&&divider.previousElementSibling.textContent.startsWith('Output')&&divider.nextElementSibling.tagName==='BUTTON'&&!divider.nextElementSibling.textContent.startsWith('Output')})()"), true,
       'Output remains in collections and is separated from ordinary files');

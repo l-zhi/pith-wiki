@@ -1,7 +1,8 @@
 import React from 'react';
 import { useTranslation } from 'react-i18next';
-import { Button, Input } from '../ds';
-import { isEmailAccountSignedIn } from '../accountAccess';
+import { Button, Card, Input } from '../ds';
+import { LogoMark } from '../Logo';
+import { isEmailAccountSignedIn, type AccountGatedNav } from '../accountAccess';
 import { useStore } from '../store';
 import type { zh } from '../i18n/zh';
 
@@ -74,7 +75,19 @@ export function EmailAccountSettings() {
   </>;
 }
 
-function EmailSignInForm({ id, onClose }: { id: string; onClose(): void }) {
+export function EmailSignInForm({
+  id,
+  onClose,
+  hideHeading = false,
+  hintText,
+  onBusyChange,
+}: {
+  id: string;
+  onClose(): void;
+  hideHeading?: boolean;
+  hintText?: string;
+  onBusyChange?: (busy: boolean) => void;
+}) {
   const { t } = useTranslation();
   const setAccount = useStore(s => s.setEmailAccount);
   const [delivery, setDelivery] = React.useState(() =>
@@ -88,6 +101,8 @@ function EmailSignInForm({ id, onClose }: { id: string; onClose(): void }) {
   const codeId = React.useId();
   const remaining = delivery ? Math.max(0, Math.ceil((delivery.resendAt - now) / 1000)) : 0;
   const expired = !!delivery && now >= delivery.expiresAt;
+
+  React.useEffect(() => { onBusyChange?.(Boolean(busy)); }, [busy, onBusyChange]);
 
   const ticking = !!delivery && (!expired || remaining > 0);
   React.useEffect(() => {
@@ -130,12 +145,12 @@ function EmailSignInForm({ id, onClose }: { id: string; onClose(): void }) {
     } catch (reason) { setError(errorCode(reason)); }
     finally { setBusy(null); }
   };
-  return <form id={id} className="email-account-form" onSubmit={submit} aria-labelledby={id + '-title'}
+  return <form id={id} className="email-account-form" onSubmit={submit} aria-labelledby={hideHeading ? undefined : id + '-title'}
     onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); if (!busy) onClose(); } }}>
-    <div className="email-account-heading">
+    {!hideHeading && <div className="email-account-heading">
       <h3 id={id + '-title'}>{t('emailAccount.start')}</h3>
       <Button size="sm" variant="ghost" disabled={!!busy} onClick={onClose}>{t('localPreferences.cancel')}</Button>
-    </div>
+    </div>}
     {delivery ? <>
       <div className="email-recipient">
         <span>{t('emailAccount.recipient', { email: delivery.email })}</span>
@@ -157,7 +172,7 @@ function EmailSignInForm({ id, onClose }: { id: string; onClose(): void }) {
         {t(busy === 'login' ? 'emailAccount.signingIn' : 'emailAccount.login')}
       </Button>
     </> : <>
-      <p className="email-account-hint">{t('emailAccount.hint')}</p>
+      <p className="email-account-hint">{hintText ?? t('emailAccount.hint')}</p>
       <label htmlFor={emailId}>{t('emailAccount.email')}</label>
       <div className="email-account-field">
         <Input id={emailId} type="email" autoFocus autoComplete="email" required maxLength={254} value={email}
@@ -170,4 +185,75 @@ function EmailSignInForm({ id, onClose }: { id: string; onClose(): void }) {
     </>}
     {error && <p role="alert" className="profile-error">{t(`emailAccount.errors.${error}`)}</p>}
   </form>;
+}
+
+export function AccountGateDialog({ target, onClose }: { target: AccountGatedNav; onClose(): void }) {
+  const { t } = useTranslation();
+  const dialog = React.useRef<HTMLDialogElement>(null);
+  const [busy, setBusy] = React.useState(false);
+  const load = useStore(s => s.emailAccountLoad);
+  const refresh = useStore(s => s.refreshEmailAccount);
+  const titleId = React.useId();
+  const formId = React.useId();
+  const available = Boolean(window.pith?.emailAccount?.available);
+  const feature = target === 'skills' ? t('nav.skills') : t('nav.schedule');
+
+  React.useEffect(() => {
+    const previous = document.activeElement as HTMLElement | null;
+    const node = dialog.current;
+    if (node && !node.open) node.showModal();
+    return () => {
+      if (node?.open) node.close();
+      if (!isEmailAccountSignedIn(useStore.getState().emailAccount)) previous?.focus();
+    };
+  }, []);
+
+  return (
+    <dialog
+      ref={dialog}
+      className="account-gate-dialog"
+      role="dialog"
+      aria-labelledby={titleId}
+      onCancel={event => {
+        event.preventDefault();
+        if (!busy) onClose();
+      }}
+      onClick={event => {
+        if (event.target === dialog.current && !busy) onClose();
+      }}
+    >
+      <Card container padding="0" style={{ width: 460, maxWidth: '100%', maxHeight: '100%', overflowY: 'auto' }}>
+        <div className="account-gate-header">
+          <div className="account-gate-title-row">
+            <LogoMark size={32} decorative />
+            <h2 id={titleId}>{t('emailAccount.gateTitle', { feature })}</h2>
+          </div>
+          <Button size="sm" variant="ghost" disabled={busy} onClick={onClose}>
+            {t('localPreferences.cancel')}
+          </Button>
+        </div>
+        <div className="account-gate-body">
+          <p className="account-gate-desc">{t('emailAccount.gateDesc', { feature })}</p>
+          {!available ? (
+            <p className="profile-error" role="alert">{t('emailAccount.unavailable')}</p>
+          ) : load === 'error' ? (
+            <div className="account-gate-status">
+              <p className="profile-error" role="alert">{t('emailAccount.readFailed')}</p>
+              <Button size="sm" onClick={() => void refresh()}>{t('emailAccount.retry')}</Button>
+            </div>
+          ) : load === 'loading' ? (
+            <p className="profile-status" role="status">{t('emailAccount.loading')}</p>
+          ) : (
+            <EmailSignInForm
+              id={formId}
+              hideHeading
+              hintText={t('emailAccount.privacyNote')}
+              onBusyChange={setBusy}
+              onClose={onClose}
+            />
+          )}
+        </div>
+      </Card>
+    </dialog>
+  );
 }

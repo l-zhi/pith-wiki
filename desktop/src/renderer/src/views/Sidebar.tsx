@@ -4,6 +4,7 @@ import {
   CalendarClock,
   Folder,
   LayoutDashboard,
+  Lock,
   MessageCircle,
   Settings2,
   FileOutput,
@@ -15,6 +16,7 @@ import { useTranslation } from 'react-i18next';
 import { SidebarItem } from '../ds';
 import { LogoLockup, LogoMark } from '../Logo';
 import { isEmailAccountSignedIn } from '../accountAccess';
+import { rendererPlatform } from '../../../shared/revealLabel';
 import { useStore } from '../store';
 import { CreateWiki } from './CreateWiki';
 
@@ -42,6 +44,7 @@ export function Sidebar() {
   const signedIn = isEmailAccountSignedIn(account);
   const boot = useStore((s) => s.boot);
   const { t, i18n } = useTranslation();
+  const darwin = rendererPlatform() === 'darwin';
 
   const unfinishedCount = !queueError && !queue?.readError
     ? queue?.jobs?.filter(job => job.status !== 'completed' && job.status !== 'cancelled').length ?? 0
@@ -64,8 +67,8 @@ export function Sidebar() {
         borderRight: '0.5px solid var(--separator)',
       }}
     >
-      {/* 红绿灯区域（hiddenInset 时由系统绘制）+ 品牌 */}
-      <div className="titlebar-drag sidebar-titlebar">
+      {/* macOS hiddenInset 的红绿灯绘制在侧栏顶部；Windows / Linux 使用系统标题栏，无需左侧留白 */}
+      <div className={`titlebar-drag sidebar-titlebar${darwin ? ' sidebar-titlebar-darwin' : ''}`}>
         <span className="sidebar-brand"><LogoLockup size={20} fontSize={16} gap={6} /></span>
         <button type="button" className="lb-icon global-search-trigger" aria-label="搜索全部资料" title="搜索全部资料" aria-haspopup="dialog" aria-expanded={searchOpen}
           onClick={() => openLibrarySearch()}><Search size={17} /></button>
@@ -96,14 +99,26 @@ export function Sidebar() {
         <SidebarItem icon={<Waypoints size={16} />} selected={nav === 'graph'} onClick={() => setNav('graph')}>
           {t('nav.graph')}
         </SidebarItem>
-        {signedIn && <>
-          <SidebarItem icon={<Blocks size={16} />} selected={nav === 'skills'} onClick={() => setNav('skills')}>
-            {t('nav.skills')}
-          </SidebarItem>
-          <SidebarItem icon={<CalendarClock size={16} />} selected={nav === 'schedule'} onClick={() => setNav('schedule')}>
-            {t('nav.schedule')}
-          </SidebarItem>
-        </>}
+        <SidebarItem
+          icon={<Blocks size={16} />}
+          locked={!signedIn}
+          trailing={!signedIn ? <Lock size={13} aria-hidden="true" /> : undefined}
+          title={!signedIn ? t('emailAccount.signInRequired') : undefined}
+          selected={signedIn && nav === 'skills'}
+          onClick={() => setNav('skills')}
+        >
+          {t('nav.skills')}
+        </SidebarItem>
+        <SidebarItem
+          icon={<CalendarClock size={16} />}
+          locked={!signedIn}
+          trailing={!signedIn ? <Lock size={13} aria-hidden="true" /> : undefined}
+          title={!signedIn ? t('emailAccount.signInRequired') : undefined}
+          selected={signedIn && nav === 'schedule'}
+          onClick={() => setNav('schedule')}
+        >
+          {t('nav.schedule')}
+        </SidebarItem>
         <div style={{ padding: '14px 8px 5px', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}><span className="pith-eyebrow">{t('nav.collections')}</span>
           <button className="lb-icon" title="新建文档" aria-label="新建文档" onClick={() => setCreating(true)}><Plus size={15}/></button></div>
         {collectionsError && <div role="alert" className="sidebar-collections-error" style={{ padding: '8px 10px', fontSize: 'var(--text-caption)', color: 'var(--text-secondary)', lineHeight: 1.6 }}>

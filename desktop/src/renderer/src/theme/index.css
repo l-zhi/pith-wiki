@@ -38,6 +38,9 @@ body,
   align-items: center;
   gap: 8px;
   height: var(--titlebar-h);
+  padding: 0 14px;
+}
+.sidebar-titlebar.sidebar-titlebar-darwin {
   padding: 0 14px 0 84px;
 }
 .sidebar-brand {
@@ -333,6 +336,68 @@ p.profile-status, .profile-account-hint, .profile-error { grid-column: 1 / -1; }
 .email-account-field > div { flex: 1 1 150px; min-width: 0; }
 .email-account-form > button { justify-self: start; }
 .email-account-form input[autocomplete="one-time-code"] { letter-spacing: .18em; font-variant-numeric: tabular-nums; }
+.account-gate-dialog {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  border: 0;
+  padding: 16px;
+  color: var(--text-primary);
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: color-mix(in srgb, var(--surface-window) 72%, transparent);
+  -webkit-backdrop-filter: var(--blur-thick);
+  backdrop-filter: var(--blur-thick);
+}
+.account-gate-dialog::backdrop { background: transparent; }
+.account-gate-dialog:not([open]) { display: none; }
+.account-gate-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 20px 24px 14px;
+  border-bottom: .5px solid var(--separator);
+}
+.account-gate-title-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.account-gate-title-row h2 {
+  margin: 0;
+  font-size: var(--text-headline);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.account-gate-body {
+  padding: 18px 24px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.account-gate-desc {
+  margin: 0;
+  font-size: var(--text-subhead);
+  color: var(--text-secondary);
+  line-height: 1.55;
+}
+.account-gate-body .email-account-form {
+  padding-top: 12px;
+}
+.account-gate-status {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+}
 @container (max-width: 460px) {
   .profile-card { grid-template-columns: minmax(0, 1fr); }
   .profile-card > button { justify-self: start; }

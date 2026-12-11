@@ -10,6 +10,7 @@ vi.mock('../src/renderer/src/bridge', () => ({ bridge: { request: vi.fn() } }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'zh' } }) }));
 vi.mock('../src/renderer/src/i18n', () => ({ default: { t: (key: string) => key } }));
 
+import { AccountGateDialog } from '../src/renderer/src/views/EmailAccountSettings';
 import { LocalProfileSettings } from '../src/renderer/src/views/LocalProfileSettings';
 import { Sidebar } from '../src/renderer/src/views/Sidebar';
 
@@ -17,7 +18,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it('hides skills and schedule tabs in Sidebar when signed out or expired, and shows them when signed in', () => {
+it('keeps skills and schedule visible in Sidebar, marks them locked when signed out or expired, and unlocks them when signed in', () => {
   const base = { nav: 'chat', collections: [], localProfile: { name: 'Local user' } };
 
   fixture.state = { ...base, emailAccount: null };
@@ -25,14 +26,16 @@ it('hides skills and schedule tabs in Sidebar when signed out or expired, and sh
   expect(signedOutHtml).toContain('nav.chat');
   expect(signedOutHtml).toContain('nav.dashboard');
   expect(signedOutHtml).toContain('nav.graph');
-  expect(signedOutHtml).not.toContain('nav.skills');
-  expect(signedOutHtml).not.toContain('nav.schedule');
+  expect(signedOutHtml).toContain('nav.skills');
+  expect(signedOutHtml).toContain('nav.schedule');
+  expect(signedOutHtml.match(/data-account-locked="true"/g)).toHaveLength(2);
   expect(signedOutHtml).toContain('Local user');
 
   fixture.state = { ...base, emailAccount: { email: 'expired@example.test', expiresAt: Date.now() - 1_000 } };
   const expiredHtml = renderToStaticMarkup(<Sidebar />);
-  expect(expiredHtml).not.toContain('nav.skills');
-  expect(expiredHtml).not.toContain('nav.schedule');
+  expect(expiredHtml).toContain('nav.skills');
+  expect(expiredHtml).toContain('nav.schedule');
+  expect(expiredHtml.match(/data-account-locked="true"/g)).toHaveLength(2);
   expect(expiredHtml).not.toContain('expired@example.test');
   expect(expiredHtml).toContain('Local user');
 
@@ -40,7 +43,18 @@ it('hides skills and schedule tabs in Sidebar when signed out or expired, and sh
   const signedInHtml = renderToStaticMarkup(<Sidebar />);
   expect(signedInHtml).toContain('nav.skills');
   expect(signedInHtml).toContain('nav.schedule');
+  expect(signedInHtml).not.toContain('data-account-locked');
   expect(signedInHtml).toContain('reader@example.test');
+});
+
+it('renders the account sign-in dialog for gated features when signed out', () => {
+  vi.stubGlobal('window', { pith: { emailAccount: { available: true } } });
+  fixture.state = { emailAccount: null, emailAccountLoad: 'ready' };
+  const html = renderToStaticMarkup(<AccountGateDialog target="skills" onClose={() => {}} />);
+  expect(html).toContain('account-gate-dialog');
+  expect(html).toContain('emailAccount.gateTitle');
+  expect(html).toContain('emailAccount.privacyNote');
+  expect(html).toContain('emailAccount.send');
 });
 
 it('shows the unlock hint in LocalProfileSettings only when unsigned in and ready', () => {

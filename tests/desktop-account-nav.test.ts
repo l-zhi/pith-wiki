@@ -38,6 +38,7 @@ beforeEach(async () => {
     settingsReturnNav: 'chat',
     emailAccount: null,
     emailAccountLoad: 'ready',
+    accountGateTarget: null,
     skills: [],
     skillsBusy: false,
     skillsLoading: false,
@@ -72,12 +73,27 @@ describe('accountAccess helpers', () => {
 });
 
 describe('store account navigation gating', () => {
-  it.each(['skills', 'schedule'] as const)('blocks %s navigation when signed out and falls back to chat without fetching', async nav => {
+  it.each(['skills', 'schedule'] as const)('prompts for sign-in when %s is requested while signed out without fetching', async nav => {
     const { useStore } = await import('../desktop/src/renderer/src/store');
     useStore.setState({ nav: 'dashboard', emailAccount: null });
     useStore.getState().setNav(nav);
-    expect(useStore.getState().nav).toBe('chat');
+    expect(useStore.getState()).toMatchObject({ nav: 'dashboard', accountGateTarget: nav });
     expect(request).not.toHaveBeenCalled();
+
+    useStore.getState().dismissAccountGate();
+    expect(useStore.getState()).toMatchObject({ nav: 'dashboard', accountGateTarget: null });
+  });
+
+  it('opens the requested gated tab automatically once sign-in succeeds from the prompt', async () => {
+    const { useStore } = await import('../desktop/src/renderer/src/store');
+    request.mockResolvedValueOnce([task]);
+    useStore.setState({ nav: 'dashboard', emailAccount: null });
+    useStore.getState().setNav('schedule');
+    expect(useStore.getState()).toMatchObject({ nav: 'dashboard', accountGateTarget: 'schedule' });
+
+    useStore.getState().setEmailAccount(validAccount());
+    expect(useStore.getState()).toMatchObject({ nav: 'schedule', accountGateTarget: null });
+    expect(request.mock.calls.map(([req]) => req.kind)).toEqual(['schedule.list']);
   });
 
   it.each([
@@ -92,11 +108,11 @@ describe('store account navigation gating', () => {
     expect(request.mock.calls.map(([req]) => req.kind)).toEqual([expectedKind]);
   });
 
-  it('clears an expired session on navigation and redirects gated views back to chat', async () => {
+  it('clears an expired session on navigation and opens the sign-in prompt without fetching', async () => {
     const { useStore } = await import('../desktop/src/renderer/src/store');
     useStore.setState({ nav: 'dashboard', emailAccount: expiredAccount() });
     useStore.getState().setNav('schedule');
-    expect(useStore.getState()).toMatchObject({ nav: 'chat', emailAccount: null });
+    expect(useStore.getState()).toMatchObject({ nav: 'dashboard', emailAccount: null, accountGateTarget: 'schedule' });
     expect(request).not.toHaveBeenCalled();
   });
 

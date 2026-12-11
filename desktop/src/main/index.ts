@@ -26,6 +26,30 @@ const rendererFile = path.join(__dirname, '../renderer/index.html');
 const devRendererUrl = app.isPackaged ? undefined : process.env.ELECTRON_RENDERER_URL;
 const rendererDocument = new URL(devRendererUrl || pathToFileURL(rendererFile)).href.split('#')[0];
 const accountTenant = 'pith';
+/** URI scheme 前缀（如 `file:`、`javascript:`、`smb:`）；排除 Windows 盘符 `C:\` / `C:/`。 */
+const HAS_URI_SCHEME = /^(?![a-z]:[\\/])[a-z][a-z0-9+.-]*:/i;
+
+function isAllowedExternalUrl(raw: string): boolean {
+  try {
+    const { protocol } = new URL(raw);
+    return protocol === 'http:' || protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+function isAppNavigation(raw: string): boolean {
+  try {
+    const next = new URL(raw);
+    if (devRendererUrl) return next.origin === new URL(devRendererUrl).origin;
+    return (
+      next.protocol === 'file:' &&
+      path.resolve(fileURLToPath(next)) === path.resolve(rendererFile)
+    );
+  } catch {
+    return false;
+  }
+}
 
 // Keep the existing browser storage location when changing the display name.
 // The OS/Dock name is supplied separately by the native application bundle.
@@ -163,9 +187,10 @@ function createWindow(): void {
     height: 820,
     minWidth: 980,
     minHeight: 600,
-    // macOS：隐藏标题栏，红绿灯悬浮在玻璃侧边栏上（设计稿 Sidebar 顶部布局）
-    titleBarStyle: 'hiddenInset',
-    trafficLightPosition: { x: 14, y: 19 },
+    // macOS：隐藏标题栏，红绿灯悬浮在玻璃侧边栏上；Windows / Linux 保持原生标题栏
+    ...(process.platform === 'darwin'
+      ? { titleBarStyle: 'hiddenInset' as const, trafficLightPosition: { x: 14, y: 19 } }
+      : {}),
     backgroundColor: '#181818',
     ...(iconPath ? { icon: iconPath } : {}),
     webPreferences: {
@@ -176,8 +201,13 @@ function createWindow(): void {
     },
   });
 
+  // 窗口内导航只允许留在应用页面自身，防止 Markdown 链接或脚本把窗口带走。
+  win.webContents.on('will-navigate', (event, url) => {
+    if (!isAppNavigation(url)) event.preventDefault();
+  });
+
   win.webContents.setWindowOpenHandler(({ url }) => {
-    void shell.openExternal(url); // 外链交给系统浏览器
+    if (isAllowedExternalUrl(url)) void shell.openExternal(url); // 仅允许 http(s) 外链交给系统浏览器
     return { action: 'deny' };
   });
 
@@ -311,11 +341,14 @@ app.whenReady().then(() => {
   ipcMain.handle('os.openSource', async (event, target: unknown) => {
     if (!mainFrame(event)) return { ok: false, error: '副本窗口不能打开外部文件或网页。' };
     if (typeof target !== 'string' || !target.trim()) return { ok: false, error: 'empty target' };
-    if (/^https?:\/\//i.test(target)) {
-      await shell.openExternal(target);
+    const trimmed = target.trim();
+    if (/^https?:\/\//i.test(trimmed)) {
+      if (!isAllowedExternalUrl(trimmed)) return { ok: false, error: 'unsupported scheme' };
+      await shell.openExternal(trimmed);
       return { ok: true };
     }
-    const err = await shell.openPath(target);
+    if (HAS_URI_SCHEME.test(trimmed)) return { ok: false, error: 'unsupported scheme' };
+    const err = await shell.openPath(trimmed);
     return err ? { ok: false, error: err } : { ok: true };
   });
   ipcMain.handle('os.openSourceWith', async (event, target: unknown) => {
@@ -331,7 +364,9 @@ app.whenReady().then(() => {
   ipcMain.handle('os.revealSource', (event, target: unknown) => {
     if (!mainFrame(event)) return { ok: false, error: '副本窗口不能打开外部位置。' };
     if (typeof target !== 'string' || !target.trim()) return { ok: false, error: 'empty target' };
-    shell.showItemInFolder(target);
+    const trimmed = target.trim();
+    if (HAS_URI_SCHEME.test(trimmed)) return { ok: false, error: 'unsupported scheme' };
+    shell.showItemInFolder(trimmed);
     return { ok: true };
   });
   ipcMain.handle('os.folderContextMenu', (event, targets, language) => mainFrame(event)

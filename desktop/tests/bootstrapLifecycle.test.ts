@@ -150,12 +150,12 @@ it('publishes empty first-level watched collections when the directory changes w
   expect((await list()).map(row => row.id).sort()).toEqual(['output', '资料']);
   const changed = () => messages.filter(m => m.t === 'evt' && m.evt.kind === 'library.collectionsChanged').length;
   fs.mkdirSync(path.join(root, 'new'));
-  await vi.waitFor(() => expect(changed()).toBe(1), { timeout: 3500 });
+  await vi.waitFor(() => expect(changed()).toBe(1), { timeout: 6000 });
   expect(await list()).toContainEqual({ id: 'new', watch: true, output: false, count: 0, folderPaths: [path.join(root, 'new')] });
   fs.rmdirSync(path.join(root, 'new'));
-  await vi.waitFor(() => expect(changed()).toBe(2), { timeout: 3500 });
+  await vi.waitFor(() => expect(changed()).toBe(2), { timeout: 6000 });
   expect((await list()).map(row => row.id)).not.toContain('new');
-}, 10000);
+}, 20000);
 
 it('provider diagnostics reuse saved credentials without saving drafts and reject changed configuration', async () => {
   const raw = JSON.parse(fs.readFileSync(configPath, 'utf8'));

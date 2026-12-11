@@ -29,7 +29,7 @@ import type {
   SkillTestResultDTO,
 } from '../../shared/protocol';
 import { bridge } from './bridge';
-import { canAccessNav, isAccountGatedNav, isEmailAccountSignedIn, resolveAccessibleNav } from './accountAccess';
+import { canAccessNav, isAccountGatedNav, isEmailAccountSignedIn, resolveAccessibleNav, type AccountGatedNav } from './accountAccess';
 import { browserPath, collectionBrowseRoot } from './libraryTree';
 import i18n, { resolveLang, storedLangPref, type LangPref } from './i18n';
 
@@ -116,6 +116,7 @@ interface PithStore {
   localProfile: LocalProfile;
   emailAccount: EmailAccountStatus;
   emailAccountLoad: 'idle' | 'loading' | 'ready' | 'error';
+  accountGateTarget: AccountGatedNav | null;
   lang: LangPref;
 
   collections: CollectionInfo[];
@@ -166,6 +167,7 @@ interface PithStore {
   saveLocalProfile(profile: LocalProfile): void;
   refreshEmailAccount(): Promise<void>;
   setEmailAccount(account: EmailAccountStatus): void;
+  dismissAccountGate(): void;
   setLang(l: LangPref): void;
   setNav(nav: Nav): void;
   openSettings(section: SettingsSection): void;
@@ -275,6 +277,7 @@ export const useStore = create<PithStore>((set, get) => {
     localProfile: readLocalProfile(),
     emailAccount: null,
     emailAccountLoad: 'idle',
+    accountGateTarget: null,
     lang: storedLangPref(),
 
     collections: [],
@@ -346,7 +349,9 @@ export const useStore = create<PithStore>((set, get) => {
       emailAccountRequest++;
       const activeAccount = isEmailAccountSignedIn(account) ? account : null;
       if (activeAccount) {
-        set({ emailAccount: activeAccount, emailAccountLoad: 'ready' });
+        const pendingTarget = get().accountGateTarget;
+        set({ emailAccount: activeAccount, emailAccountLoad: 'ready', accountGateTarget: null });
+        if (pendingTarget) get().setNav(pendingTarget);
         return;
       }
       const currentNav = get().nav;
@@ -356,6 +361,7 @@ export const useStore = create<PithStore>((set, get) => {
       set({
         emailAccount: null,
         emailAccountLoad: 'ready',
+        accountGateTarget: null,
         settingsReturnNav: nextReturnNav,
         skills: [],
         skillsLoading: false,
@@ -365,6 +371,10 @@ export const useStore = create<PithStore>((set, get) => {
         scheduleError: null,
       });
       if (isAccountGatedNav(currentNav)) get().setNav('chat');
+    },
+
+    dismissAccountGate() {
+      if (get().accountGateTarget !== null) set({ accountGateTarget: null });
     },
 
     setLang(l) {
@@ -381,13 +391,22 @@ export const useStore = create<PithStore>((set, get) => {
       const currentAccount = get().emailAccount;
       if (currentAccount && !isEmailAccountSignedIn(currentAccount)) get().setEmailAccount(null);
       const activeAccount = get().emailAccount;
+      if (isAccountGatedNav(nav) && !isEmailAccountSignedIn(activeAccount)) {
+        const currentNav = get().nav;
+        set({
+          nav: resolveAccessibleNav(currentNav, activeAccount, 'chat'),
+          accountGateTarget: nav,
+          libraryLoading: false,
+        });
+        return;
+      }
       const target = resolveAccessibleNav(nav, activeAccount, 'chat');
       if (target === 'settings' && get().nav !== 'settings') {
         set({ settingsReturnNav: resolveAccessibleNav(get().nav, activeAccount, 'chat') });
       }
       libraryNavigation++;
       libraryListRequest++;
-      set({ nav: target, libraryLoading: false });
+      set({ nav: target, accountGateTarget: null, libraryLoading: false });
       if (target === 'dashboard') void get().refreshDashboard();
       if (target === 'settings') void get().loadSettings().catch(() => {});
       if (target === 'graph') void get().loadGraph();

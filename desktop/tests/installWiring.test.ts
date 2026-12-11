@@ -22,7 +22,7 @@ vi.mock('electron', async () => {
     kill = vi.fn(() => { this.emit('exit', 0); return true; });
   }
   class Window extends EventEmitter {
-    webContents = { send: vi.fn(), isDestroyed: () => false, setWindowOpenHandler: vi.fn(), mainFrame: {} };
+    webContents = Object.assign(new EventEmitter(), { send: vi.fn(), isDestroyed: () => false, setWindowOpenHandler: vi.fn(), mainFrame: {} });
     isDestroyed = () => false; loadFile = vi.fn(); loadURL = vi.fn();
     constructor() { super(); state.windows.push(this); }
     static getAllWindows() { return state.windows; }

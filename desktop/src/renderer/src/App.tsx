@@ -13,6 +13,7 @@ import { GraphView } from './views/GraphView';
 import { Integrations } from './views/Integrations';
 import { Schedule } from './views/Schedule';
 import { Onboarding } from './views/Onboarding';
+import { AccountGateDialog } from './views/EmailAccountSettings';
 import { ErrorBoundary } from './ErrorBoundary';
 import { NoticeCenter } from './components/NoticeCenter';
 import { isEmailAccountSignedIn } from './accountAccess';
@@ -32,6 +33,8 @@ export function App() {
   const emailAccount = useStore(s => s.emailAccount);
   const signedIn = isEmailAccountSignedIn(emailAccount);
   const refreshEmailAccount = useStore(s => s.refreshEmailAccount);
+  const accountGateTarget = useStore(s => s.accountGateTarget);
+  const dismissAccountGate = useStore(s => s.dismissAccountGate);
 
   React.useEffect(() => { void refreshEmailAccount(); }, [refreshEmailAccount]);
 
@@ -101,6 +104,7 @@ export function App() {
 
       <GlobalLibrarySearch />
       {boot?.needsOnboarding && !onboardingDismissed && <Onboarding />}
+      {accountGateTarget && !signedIn && <AccountGateDialog target={accountGateTarget} onClose={dismissAccountGate} />}
       <Updates installation />
 
       {/* engine notices → 右下角 toast；超过三条时默认折叠，可展开或批量关闭。 */}

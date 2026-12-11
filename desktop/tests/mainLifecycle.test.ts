@@ -51,7 +51,9 @@ vi.mock('electron', async () => {
     app, BrowserWindow: Window, Notification, ipcMain: state.ipc,
     safeStorage: { isEncryptionAvailable: () => false },
     utilityProcess: { fork: vi.fn(() => { const child = new Child(); state.children.push(child); return child; }) },
-    dialog: { showSaveDialog: vi.fn(), showOpenDialog: vi.fn() }, shell: {}, Menu: {}, clipboard: {},
+    dialog: { showSaveDialog: vi.fn(), showOpenDialog: vi.fn() },
+    shell: { openExternal: vi.fn(async () => {}), openPath: vi.fn(async () => ''), showItemInFolder: vi.fn() },
+    Menu: {}, clipboard: {},
   };
 });
 const flush = async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); };
@@ -87,6 +89,59 @@ describe('main lifecycle wiring', () => {
     expect(state.app.setName).toHaveBeenCalledWith('Pith');
     expect(state.app.setPath).toHaveBeenCalledWith('userData', '/fixture/existing-browser-data');
     expect(state.windows[0].options.title).toBe('Pith');
+    expect(state.windows[0].options.titleBarStyle).toBe(process.platform === 'darwin' ? 'hiddenInset' : undefined);
+  });
+
+  it('guards in-window navigation, external opens, and source IPC against arbitrary URI schemes', async () => {
+    const electron = await import('electron');
+    const openExternal = vi.mocked(electron.shell.openExternal).mockClear();
+    const openPath = vi.mocked(electron.shell.openPath).mockClear();
+    const showItemInFolder = vi.mocked(electron.shell.showItemInFolder).mockClear();
+    const owner = state.windows[0];
+    const event = { sender: owner.webContents, senderFrame: owner.webContents.mainFrame };
+    const handler = (name: string) => vi.mocked(electron.ipcMain.handle).mock.calls.find(([kind]) => kind === name)![1];
+
+    const appFileUrl = pathToFileURL(owner.loadFile.mock.calls[0][0]).href;
+    const allowNav = { preventDefault: vi.fn() };
+    owner.webContents.emit('will-navigate', allowNav, appFileUrl + '#section');
+    expect(allowNav.preventDefault).not.toHaveBeenCalled();
+
+    for (const blocked of ['https://example.test/', 'javascript:alert(1)', 'file:///etc/passwd', 'not a url']) {
+      const nav = { preventDefault: vi.fn() };
+      owner.webContents.emit('will-navigate', nav, blocked);
+      expect(nav.preventDefault).toHaveBeenCalledTimes(1);
+    }
+
+    const windowOpen = owner.webContents.setWindowOpenHandler.mock.calls[0][0];
+    expect(windowOpen({ url: 'https://example.test/docs' })).toEqual({ action: 'deny' });
+    expect(windowOpen({ url: 'http://example.test/' })).toEqual({ action: 'deny' });
+    expect(openExternal).toHaveBeenCalledTimes(2);
+
+    openExternal.mockClear();
+    for (const bad of ['file:///Applications/Calculator.app', 'javascript:alert(1)', 'smb://host/share', 'mailto:a@b.c', '::invalid']) {
+      expect(windowOpen({ url: bad })).toEqual({ action: 'deny' });
+    }
+    expect(openExternal).not.toHaveBeenCalled();
+
+    const openSource = handler('os.openSource');
+    const revealSource = handler('os.revealSource');
+    expect(await openSource(event as never, 'https://example.test/a')).toEqual({ ok: true });
+    expect(openExternal).toHaveBeenCalledWith('https://example.test/a');
+    expect(await openSource(event as never, '/tmp/report.pdf')).toEqual({ ok: true });
+    expect(await openSource(event as never, 'C:\\Users\\demo\\note.md')).toEqual({ ok: true });
+    expect(openPath).toHaveBeenCalledWith('/tmp/report.pdf');
+    expect(openPath).toHaveBeenCalledWith('C:\\Users\\demo\\note.md');
+
+    openPath.mockClear();
+    for (const bad of ['file:///etc/passwd', 'javascript:alert(1)', 'smb://server/share/a.exe', 'ms-msdt:/id']) {
+      expect(await openSource(event as never, bad)).toEqual({ ok: false, error: 'unsupported scheme' });
+      expect(await revealSource(event as never, bad)).toEqual({ ok: false, error: 'unsupported scheme' });
+    }
+    expect(openPath).not.toHaveBeenCalled();
+    expect(showItemInFolder).not.toHaveBeenCalled();
+
+    expect(await revealSource(event as never, 'C:\\Users\\demo\\note.md')).toEqual({ ok: true });
+    expect(showItemInFolder).toHaveBeenCalledWith('C:\\Users\\demo\\note.md');
   });
   it('restricts account requests to the expected document of the main window', async () => {
     const electron = await import('electron');

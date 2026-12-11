@@ -2,6 +2,7 @@ import React from 'react';
 import { ArrowUpRight, FileText, MoreHorizontal, X } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import { LocalLink } from '../components/LocalLink';
 import type { EntryDetail, SourcePreviewDTO, OutputOriginsDTO } from '../../../shared/protocol';
 import { bridge } from '../bridge';
 import { useStore } from '../store';
@@ -148,7 +149,7 @@ function Article({ entry, anchor }: { entry: EntryDetail; anchor?: SourceAnchor 
             onClick={() => openLibrarySearch([tag])}># {tag}</button>)}</div>}
       </header>
       <div className="pith-md ar-body">{entry.content
-        ? <ReactMarkdown remarkPlugins={[remarkGfm]}>{entry.content}</ReactMarkdown>
+        ? <ReactMarkdown remarkPlugins={[remarkGfm]} components={{ a: LocalLink }}>{entry.content}</ReactMarkdown>
         : <p className="ar-empty-body">这份资料暂无正文。</p>}</div>
       {!!entry.related?.length && <aside className="ar-related"><h2>相关资料</h2>{entry.related.map(item =>
         <button key={item.wikiPath ?? item.id} onClick={() => void openEntry(item.id, item.collection, item.wikiPath)}>{item.title}<ArrowUpRight size={13} /></button>)}</aside>}
