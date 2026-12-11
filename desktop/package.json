@@ -1,6 +1,6 @@
 {
   "name": "@pith/desktop",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "description": "pith — local-first LLM second brain, desktop app (Electron shell over the pith-wiki core)",
   "private": true,
   "type": "module",

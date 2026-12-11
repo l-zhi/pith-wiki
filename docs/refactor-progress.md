@@ -2824,3 +2824,15 @@ macOS 原生窗口边框与内容曾分别取用系统外观和 Pith 主题。�
 针对定时日报单轮多来源检索触发历史摘要后，两次中文摘要均超出 `2048` 字节上限而中止的问题：将默认 `DEFAULT_MAX_CONTEXT_TOKENS` 由 `256_000` 调整为 `512_000`，同时将 `ConversationContext` 的 `summaryBudget` 上限由 `2048` 字节放宽至 `8192` 字节（仍受 `floor(inputBudget / 5)` 约束）。同步调整首轮与精简重试的摘要输出上限为 `min(4096, summaryBudget)` 和 `min(2048, floor(summaryBudget / 2))`，在 `PiCoreAgent` 侧按 `maxOutputTokens` 钳制，并在超限重试提示中附带上次实际字节数与上限。
 
 核心及桌面类型检查、两端构建、只读 MCP 冒烟（`smoke-mcp`）与升级冒烟（`smoke-upgrade`）均通过；定向回归（`tests/config.test.ts`、`desktop/tests/contextBudgetDefaults.test.ts`、`desktop/tests/conversationContext.test.ts` 共 87 项）与启用 macOS 原生 OCR 的全量 Vitest（208 个文件、2,628 项）全部通过。同步更新 `docs/release-v0.8.0.md` 准备 `v0.8.0` 正式发布。未改动用户本地配置文件与现有会话，真实模型大上下文摘要与正式签名安装包实机验收待发布后确认。
+
+
+### 2026-12-11 Pith v0.8.1 安全加固、登录引导体验、Windows 壳修正与开源文档整理
+
+在 `v0.8.0` 基础上完成面向公开推广前的关键安全与体验收敛：
+
+- **外链与导航协议守卫**：`desktop/src/main/index.ts` 增加 `will-navigate` 拦截（仅允许留在应用页面自身），`setWindowOpenHandler` 仅放行 `http:` / `https:` 到系统浏览器，`os.openSource` 与 `os.revealSource` 拒绝非 `http(s)` 的任意 URI scheme（保留常规本地路径与 Windows 盘符路径）；抽取共享 `LocalLink` 供聊天与 Wiki 阅读器共用，避免 Markdown 链接触发窗口内跳转。
+- **账号门控交互升级**：侧栏常驻显示「技能与接入」与「定时任务」（未登录或过期时显示锁定标识），点击未解锁项时打开原生模态登录引导弹窗并内嵌邮箱验证码表单，登录成功后自动进入目标页面；退出或过期时维持既有缓存清理、回落聊天及 `settingsReturnNav` 重置合同。
+- **Windows / Linux 窗口壳修正**：`titleBarStyle: 'hiddenInset'`、`trafficLightPosition` 与侧栏左侧 84px 红绿灯留白改为仅在 macOS 生效；`revealLabel` 与 `folderContextMenu` 按平台区分 Finder 与文件管理器文案。
+- **CI 稳定性与文档更新**：调整 `bootstrapLifecycle.test.ts` 中 2 秒目录轮询用例的等待与总超时，避免 macOS CI 高并发下 10 秒边界偶发超时；将内部账号运维文档 `docs/email-account-integration.md` 从公开仓库隐藏并加入 `.gitignore`；更新 `README.md`、`README.zh-CN.md`（补充 4 张 1440×900 正式深色主题隔离截图）、`CHANGELOG.md`、`docs/roadmap.md`、`docs/quickstart.md`、`docs/quickstart.zh-CN.md`、`SECURITY.md`、`CONTRIBUTING.md`，版本升至 `0.8.1` 并编写 `docs/release-v0.8.1.md`。
+
+本地验证：核心与桌面类型检查、两端源码构建、启用 macOS 原生 OCR 的全量 Vitest（210 个测试文件 / 2,635 项测试，0 失败 / 0 未处理异常）、`smoke-mcp`、`smoke-upgrade` 及 8 组原生 Electron 隔离演练（`--desktop`、`--write-settings`、`--write-schedules`、`--write-connections`、`--write-tasks`、`--write-wiki`、`--write-sessions`、`--visual-output`）全部通过。本次测试均使用隔离临时资料与模拟邮件认证，未改动真实用户资料库；Windows 实机安装与正式签名包 N→N+1 升级仍按执行清单保留待实机验收。
