@@ -54,7 +54,24 @@ Get the latest desktop installer from [GitHub Releases](https://github.com/l-zhi
 
 ---
 
-## Optional Read-Only MCP Server
+## Connect external AI clients to Pith
+
+Open **Settings → General → External AI** without signing in, or **Skills & connections → External AI** when signed in. The desktop app serves Streamable HTTP at `http://127.0.0.1:17321/mcp` while running. No source checkout, Node.js installation or model key is needed.
+
+Run the command for your client once, then reconnect.
+
+```bash
+codex mcp add pith --url http://127.0.0.1:17321/mcp
+claude mcp add --transport http --scope user pith http://127.0.0.1:17321/mcp
+```
+
+Copy the Cursor configuration from the app. Try “Find my recent reading notes in Pith, verify them against the originals and cite the sources.” For citation guidance, download the [optional Skill](desktop/src/renderer/src/assets/pith/SKILL.md) as `pith/SKILL.md` under your client's skills directory.
+
+- The server starts by default and stops when the app quits. Recovery copies never serve MCP. If the port is busy, check for other instances and restart Pith after resolving the conflict.
+- Only `wiki_collections`, `wiki_query`, `wiki_list`, `wiki_get`, `wiki_grep` (literal matching) and `wiki_read_source` are available. Counts reflect searchable Wikis and admitted originals. The server makes no model calls and exposes no writes, WeRead or Lark tools.
+- **Local access requires no key.** Other local processes can read Wikis, paths and accessible originals in this profile. Your client may send results to a model provider. Do not forward the port. Disable and save in Settings → General or set `wikiMcpEnabled` to `false` in `config.json` before starting.
+
+## Optional standalone stdio server
 
 Expose your local Pith knowledge base to external MCP hosts (Claude Desktop, Cursor, etc.) over stdio without initializing a chat model:
 

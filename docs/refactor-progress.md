@@ -2836,3 +2836,11 @@ macOS 原生窗口边框与内容曾分别取用系统外观和 Pith 主题。�
 - **CI 稳定性与文档更新**：调整 `bootstrapLifecycle.test.ts` 中 2 秒目录轮询用例的等待与总超时，避免 macOS CI 高并发下 10 秒边界偶发超时；将内部账号运维文档 `docs/email-account-integration.md` 从公开仓库隐藏并加入 `.gitignore`；更新 `README.md`、`README.zh-CN.md`（补充 4 张 1440×900 正式深色主题隔离截图）、`CHANGELOG.md`、`docs/roadmap.md`、`docs/quickstart.md`、`docs/quickstart.zh-CN.md`、`SECURITY.md`、`CONTRIBUTING.md`，版本升至 `0.8.1` 并编写 `docs/release-v0.8.1.md`。
 
 本地验证：核心与桌面类型检查、两端源码构建、启用 macOS 原生 OCR 的全量 Vitest（210 个测试文件 / 2,635 项测试，0 失败 / 0 未处理异常）、`smoke-mcp`、`smoke-upgrade` 及 8 组原生 Electron 隔离演练（`--desktop`、`--write-settings`、`--write-schedules`、`--write-connections`、`--write-tasks`、`--write-wiki`、`--write-sessions`、`--visual-output`）全部通过。本次测试均使用隔离临时资料与模拟邮件认证，未改动真实用户资料库；Windows 实机安装与正式签名包 N→N+1 升级仍按执行清单保留待实机验收。
+
+### 2026-12-14 桌面 Wiki MCP 与外部 AI 接入
+
+桌面 Engine 默认随启动在 `http://127.0.0.1:17321/mcp` 提供无密钥、只读的 Streamable HTTP 服务。其他本机进程可以读取当前资料库内容。设置 → 通用支持关闭并保存，恢复副本不启动该服务。端口冲突时只报告状态。服务校验 Host 和 Origin，限制请求大小、并发及响应大小，复用已有检索与原文沙箱，按可检索资料统计集合，排除写入、微信读书和飞书网关。原独立 STDIO 入口保留。技能与接入及通用设置提供配置复制、提问示例与可选 Pith Skill 下载。
+
+- 根目录和 desktop 的 typecheck、build 通过。`PITH_NATIVE_OCR_TEST=1 npm test` 通过 211 个文件、2638 项。新增 HTTP 用例覆盖多客户端、原文与 Wiki、只读边界、输入限制、冲突和端口释放。
+- `node scripts/smoke-mcp.mjs`、`node scripts/smoke-wiki-http.mjs`、`node scripts/smoke-recovery.mjs`、后者的 `--desktop` 及 `--desktop --write-settings` 演练通过。验证客户端示例、下载、关闭后重启、重连、恢复副本与原始资料字节保护。
+- 在隔离 CODEX_HOME 和合成资料库中通过 Codex CLI 0.153.4 app-server 发现六个工具并成功调用 wiki_get。未连接真实资料库或模型，未实测 Claude Code、Cursor、签名安装包或 Windows，未改变整体重构验收状态。

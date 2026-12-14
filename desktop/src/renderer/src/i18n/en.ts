@@ -167,6 +167,19 @@ export const en: Shape<typeof zh> = {
     "invalid_match": "The previous document match is invalid. Reload and choose again."
   }
 },
+  wikiMcp: {
+    title: 'External AI', toggle: 'Run the local read-only MCP server', saveHint: 'Starts with Pith. Save to apply changes.',
+    checking: 'Checking service…', running: 'Running · Local, read-only · Streamable HTTP',
+    disabled: 'Off. Enable the server in Settings → General and save.',
+    occupied: 'Port 17321 is busy. Close the program using it and restart Pith.',
+    unavailable: 'Service unavailable. Check that Pith is running and restart the app.',
+    privacy: 'No key required. Other local processes can read Wikis and available originals in this library. Clients may send results to their models. Turn this off in Settings → General.',
+    client: 'Choose a client', command: 'Run once in your terminal and reconnect the client. Other Streamable HTTP clients can use the URL above.',
+    json: 'Merge the pith entry into ~/.cursor/mcp.json, keeping existing servers.',
+    copy: 'Copy', copied: 'Copied', try: 'Try asking',
+    prompt: 'List my Pith collections. Pick two notes from the largest collection, summarize each in one sentence and cite the sources.',
+    skill: 'Pith Skill (optional)', skillHint: 'You can ask questions as soon as you connect. For extra verification and citation guidance, save the file as pith/SKILL.md in your client’s skills directory.',
+  },
   integrations: {
     saved: 'Saved', invalid: 'Invalid configuration', done: 'Done',
     cwd: "Working directory (absolute path, optional)",

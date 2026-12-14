@@ -20,6 +20,7 @@ export interface ProviderDraft {
 }
 
 export interface Draft {
+  wikiMcpEnabled: boolean;
   notifications: { enabled: boolean; sound: boolean };
   expectedRevision: string;
   activeProvider: string;
@@ -32,6 +33,7 @@ export interface Draft {
 
 export function toDraft(s: SettingsDTO): Draft {
   return {
+    wikiMcpEnabled: s.wikiMcpEnabled ?? true,
     notifications: { enabled: s.notifications?.enabled ?? false, sound: s.notifications?.sound ?? false },
     expectedRevision: s.revision,
     activeProvider: s.activeProvider,
@@ -45,6 +47,7 @@ export function toDraft(s: SettingsDTO): Draft {
 
 export function toPayload(d: Draft): SettingsSaveDTO {
   return {
+    wikiMcpEnabled: d.wikiMcpEnabled,
     notifications: d.notifications,
     expectedRevision: d.expectedRevision,
     activeProvider: d.activeProvider.trim(),
