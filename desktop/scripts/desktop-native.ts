@@ -802,10 +802,8 @@ async function main() {
     await js("document.querySelectorAll('.wiki-mcp .ig-tabs button')[2].click()");
     await until(() => has('.wiki-mcp', 'mcpServers'), 'Cursor example');
     assert.deepEqual(JSON.parse(await js("document.querySelectorAll('.wiki-mcp code')[1].textContent")), { mcpServers: { pith: { url: localUrl } } });
-    const skillPath = path.join(temp, 'SKILL.md');
-    contents.session.once('will-download', (_event, item) => { item.setSavePath(skillPath); });
-    await js("document.querySelector('.wiki-mcp .ig-inline button').click()");
-    await until(async () => fs.existsSync(skillPath) && fs.readFileSync(skillPath, 'utf8').includes('wiki_read_source'), 'Packaged Pith Skill download');
+    assert.equal(await js("document.querySelectorAll('.wiki-mcp .wiki-mcp-copy').length"), 3, 'URL, client config and example prompt');
+    assert.equal(await has('.wiki-mcp', 'SKILL.md'), false);
     await js("document.querySelectorAll('.ig-toolbar .ig-tabs button')[0].click()");
     await until(() => js("!!document.querySelector('.ig-add-mcp')"), 'Back to connections');
     // Hold actual MCP responses to exercise cancellation and delayed test completion.

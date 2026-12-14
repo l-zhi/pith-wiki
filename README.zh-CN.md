@@ -65,7 +65,7 @@ codex mcp add pith --url http://127.0.0.1:17321/mcp
 claude mcp add --transport http --scope user pith http://127.0.0.1:17321/mcp
 ```
 
-Cursor 配置可在应用中复制。试着问「从 Pith 找出我最近收集的读书笔记，核对原文并列出出处」。需要引用指导时，可下载[可选 Skill](desktop/src/renderer/src/assets/pith/SKILL.md)，放到客户端技能目录的 `pith/SKILL.md`。
+Cursor 配置可在应用中复制。试着问「从 Pith 找出我最近收集的读书笔记，核对原文并列出出处」。
 
 - 服务默认启动。完全退出应用、进入恢复副本或关闭开关并保存后，该实例不提供服务。端口被占用时请检查运行中的实例，关闭冲突程序后重启 Pith。
 - 仅提供 `wiki_collections`、`wiki_query`、`wiki_list`、`wiki_get`、`wiki_grep`（字面匹配）和 `wiki_read_source`。集合计数只包含可检索的 Wiki 和原文。服务不调用模型，也不提供飞书、微信读书或写入工具。

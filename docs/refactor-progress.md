@@ -2844,3 +2844,7 @@ macOS 原生窗口边框与内容曾分别取用系统外观和 Pith 主题。�
 - 根目录和 desktop 的 typecheck、build 通过。`PITH_NATIVE_OCR_TEST=1 npm test` 通过 211 个文件、2638 项。新增 HTTP 用例覆盖多客户端、原文与 Wiki、只读边界、输入限制、冲突和端口释放。
 - `node scripts/smoke-mcp.mjs`、`node scripts/smoke-wiki-http.mjs`、`node scripts/smoke-recovery.mjs`、后者的 `--desktop` 及 `--desktop --write-settings` 演练通过。验证客户端示例、下载、关闭后重启、重连、恢复副本与原始资料字节保护。
 - 在隔离 CODEX_HOME 和合成资料库中通过 Codex CLI 0.153.4 app-server 发现六个工具并成功调用 wiki_get。未连接真实资料库或模型，未实测 Claude Code、Cursor、签名安装包或 Windows，未改变整体重构验收状态。
+
+### 2026-12-14 精简外部 AI 接入
+
+移除共享接入面板的 Pith Skill 下载、说明与对应资源，保留服务地址、三个客户端配置和示例提问。同步中英文 README 与原生验收断言。桌面类型检查、隔离目录生产构建及构建文案检查通过，Wiki MCP 与账号导航测试共 6 项通过。本机浏览器导航请求复现 403，MCP 客户端握手及六项工具发现成功，未读取真实笔记。为保留正在运行的实例，本轮未重跑占用同一端口的原生桌面演练，未验证安装包。

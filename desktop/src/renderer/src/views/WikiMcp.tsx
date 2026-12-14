@@ -1,9 +1,8 @@
 import React from 'react';
-import { Check, Copy, Download } from 'lucide-react';
+import { Check, Copy } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { WikiMcpStatus } from '../../../shared/protocol';
 import { bridge } from '../bridge';
-import skill from '../assets/pith/SKILL.md?raw';
 
 function CopyBlock({ value }: { value: string }) {
   const { t } = useTranslation();
@@ -20,15 +19,6 @@ function CopyBlock({ value }: { value: string }) {
       <span aria-live="polite">{t(copied ? 'wikiMcp.copied' : 'wikiMcp.copy')}</span>
     </button>
   </div>;
-}
-
-function downloadSkill() {
-  const url = URL.createObjectURL(new Blob([skill], { type: 'text/markdown;charset=utf-8' }));
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = 'SKILL.md';
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(url), 30000);
 }
 
 export function WikiMcp() {
@@ -71,10 +61,6 @@ export function WikiMcp() {
       <CopyBlock key={client} value={config}/>
       <strong>{t('wikiMcp.try')}</strong>
       <CopyBlock value={t('wikiMcp.prompt')}/>
-      <div className="ig-inline"><strong>{t('wikiMcp.skill')}</strong>
-        <button type="button" className="ig-button" onClick={downloadSkill}><Download size={14}/>SKILL.md</button>
-      </div>
-      <p>{t('wikiMcp.skillHint')}</p>
     </>}
   </div>;
 }

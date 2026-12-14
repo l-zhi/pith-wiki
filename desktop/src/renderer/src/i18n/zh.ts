@@ -175,7 +175,6 @@ export const zh = {
     json: '将 pith 条目合并到 Cursor 的 ~/.cursor/mcp.json，保留原有服务。',
     copy: '复制', copied: '已复制', try: '接入后，试着问一句',
     prompt: '看看我的 Pith 里有哪些集合。从资料最多的集合选两篇笔记，分别用一句话概括，并标明出处。',
-    skill: 'Pith Skill（可选）', skillHint: '接入后就能直接提问。需要更细的查证和引用规则时，可将文件保存到客户端的技能目录下，路径为 pith/SKILL.md。',
   },
   integrations: {
     saved: '已保存', invalid: '配置有误', done: '完成',

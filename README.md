@@ -65,7 +65,7 @@ codex mcp add pith --url http://127.0.0.1:17321/mcp
 claude mcp add --transport http --scope user pith http://127.0.0.1:17321/mcp
 ```
 
-Copy the Cursor configuration from the app. Try “Find my recent reading notes in Pith, verify them against the originals and cite the sources.” For citation guidance, download the [optional Skill](desktop/src/renderer/src/assets/pith/SKILL.md) as `pith/SKILL.md` under your client's skills directory.
+Copy the Cursor configuration from the app. Try “Find my recent reading notes in Pith, verify them against the originals and cite the sources.”
 
 - The server starts by default and stops when the app quits. Recovery copies never serve MCP. If the port is busy, check for other instances and restart Pith after resolving the conflict.
 - Only `wiki_collections`, `wiki_query`, `wiki_list`, `wiki_get`, `wiki_grep` (literal matching) and `wiki_read_source` are available. Counts reflect searchable Wikis and admitted originals. The server makes no model calls and exposes no writes, WeRead or Lark tools.

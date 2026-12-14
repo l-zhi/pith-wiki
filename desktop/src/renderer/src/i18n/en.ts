@@ -178,7 +178,6 @@ export const en: Shape<typeof zh> = {
     json: 'Merge the pith entry into ~/.cursor/mcp.json, keeping existing servers.',
     copy: 'Copy', copied: 'Copied', try: 'Try asking',
     prompt: 'List my Pith collections. Pick two notes from the largest collection, summarize each in one sentence and cite the sources.',
-    skill: 'Pith Skill (optional)', skillHint: 'You can ask questions as soon as you connect. For extra verification and citation guidance, save the file as pith/SKILL.md in your client’s skills directory.',
   },
   integrations: {
     saved: 'Saved', invalid: 'Invalid configuration', done: 'Done',
