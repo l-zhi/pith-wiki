@@ -9,6 +9,7 @@
 
 | 版本 | 发布日期 | 主要更新 | 更新日志 |
 | --- | --- | --- | --- |
+| [Pith v0.9.0](https://github.com/l-zhi/pith-wiki/releases/tag/v0.9.0) | 2026-12-14 | 内置本机只读 Wiki MCP 服务，提供外部 AI 客户端配置和访问开关 | [详情](docs/release-v0.9.0.md) |
 | [Pith v0.8.1](https://github.com/l-zhi/pith-wiki/releases/tag/v0.8.1) | 2026-12-11 | 外链与导航协议安全守卫；未登录保留侧栏入口并弹出登录引导；Windows 窗口壳修正；文档与快速上手更新 | [详情](docs/release-v0.8.1.md) |
 | [Pith v0.8.0](https://github.com/l-zhi/pith-wiki/releases/tag/v0.8.0) | 2026-12-04 | 邮箱账号登录、聊天图片粘贴与上传、新版深色主题与品牌图标、512K 上下文预算与 8K 摘要上限 | [详情](docs/release-v0.8.0.md) |
 | [Pith v0.7.1](https://github.com/l-zhi/pith-wiki/releases/tag/v0.7.1) | 2026-11-30 | 监听文件夹新建/改名/删除一级子目录时自动刷新左侧集合 | [详情](docs/release-v0.7.1.md) |
@@ -40,5 +41,5 @@
 - **CJK bigram tokenization & 持久化 link index**：纯本地中文分词检索与链接展开，不依赖向量数据库。
 - **安全与沙箱**：`read_file` / `write_file` / `list_dir` 沙箱路径校验与审批机制（详见 [docs/security-model.md](docs/security-model.md)）。
 
-[Unreleased]: https://github.com/l-zhi/pith-wiki/compare/v0.8.1...HEAD
+[Unreleased]: https://github.com/l-zhi/pith-wiki/compare/v0.9.0...HEAD
 [0.3.0]: https://github.com/l-zhi/pith-wiki/tree/v0.3.0
