@@ -121,6 +121,7 @@ import { WeReadConnection } from './wereadConnection.js';
 import { LarkSetup } from './larkSetup.js';
 import { wereadGatewayTool } from '@core/tools/weread_gateway.js';
 import { larkReadTool } from '@core/tools/lark_read.js';
+import { startWikiMcp, type WikiMcp } from './wikiMcp.js';
 import { guardEngineRequests, finishEngineShutdown, startEngineResources, EngineCleanupError } from './requestLifecycle.js';
 
 /* ───────────────────────── transport ───────────────────────── */
@@ -146,6 +147,7 @@ interface Services {
   chatImageMode: NonNullable<BootstrapDTO['chatImageMode']>;
   watchedSubdirectories: Map<string, string[]>;
   recovery?: Awaited<ReturnType<typeof openRecoveryCopy>>;
+  wikiMcp?: WikiMcp;
   mcpConnections: McpConnections;
   wereadConnection: WeReadConnection;
   larkSetup: LarkSetup;
@@ -464,7 +466,7 @@ async function initServices(): Promise<Services> {
       stopPromise = (async () => {
         // Interactive turns also own tools and session writes, not just queue jobs.
         try { await finishEngineShutdown({
-          pending: [mcpConnections.close(), wereadConnection.close(), larkSetup.close(), Promise.resolve().then(() => sessions.drain()), workerDone, watcherDone, acceptedRequests],
+          pending: [services.wikiMcp?.close(), mcpConnections.close(), wereadConnection.close(), larkSetup.close(), Promise.resolve().then(() => sessions.drain()), workerDone, watcherDone, acceptedRequests],
           backgroundErrors,
           flush: () => library.flushIndex(),
           release: () => release?.(),
@@ -640,6 +642,11 @@ async function initServices(): Promise<Services> {
 
       // 定时任务触发循环：启动即补跑一拍关机期间错过的触发，再进入 30s 周期。
       if (workerMode === 'self') scheduler.start();
+      if (!recovery && !ac.signal.aborted && config.wikiMcpEnabled) {
+        services.wikiMcp = await startWikiMcp(buildContext(config, library, {
+          hydrator, converterRegistry: converters.registry, converterCache: converters.cache,
+        }));
+      }
 
     }, async startupError => {
       try { await services.stop(); }
@@ -923,6 +930,7 @@ async function handle(req: EngineRequest): Promise<unknown> {
     case 'approval.answer':
       requireSvc().sessions.answerApproval(req.approvalId, req.answer);
       return { ok: true };
+    case 'wikiMcp.status': return requireSvc().wikiMcp?.status ?? { state: 'disabled' };
     case 'library.collections': {
       const s = requireSvc();
       s.library.refreshIfStale(); // 捕捉 write_file 等绕过 put 的直接写盘（如定时任务写 output）
@@ -1557,6 +1565,7 @@ function settingsGet(): SettingsDTO {
   }));
   return {
     activeProvider: String(file.activeProvider ?? ''),
+    wikiMcpEnabled: ConfigSchema.shape.wikiMcpEnabled.parse(file.wikiMcpEnabled),
     notifications: ConfigSchema.shape.notifications.parse(file.notifications),
     hydrationProvider: String(file.hydrationProvider ?? ''),
     reviewProvider: String(file.reviewProvider ?? ''),
@@ -1646,6 +1655,7 @@ async function saveSettings(payload: SettingsSaveDTO): Promise<{ ok: true }> {
 
   const next = {
     ...file,
+    ...(payload.wikiMcpEnabled === undefined ? {} : { wikiMcpEnabled: ConfigSchema.shape.wikiMcpEnabled.parse(payload.wikiMcpEnabled) }),
     ...(payload.notifications === undefined ? {} : { notifications: {
       ...(file.notifications && typeof file.notifications === 'object' && !Array.isArray(file.notifications) ? file.notifications : {}),
       ...payload.notifications,

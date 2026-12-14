@@ -59,6 +59,8 @@ export async function checkSettings(probe: { root: string; verify: boolean; cont
   };
   const simplifiedGeneral = async () => {
     await category('general');
+    const expected = verify ? 'disabled' : 'running';
+    await until(() => js(`document.querySelector('.wiki-mcp-state')?.dataset.state === '${expected}'`), 'Wiki MCP status reflects saved preferences');
     assert.equal(await js("!!document.querySelector('.settings-categories [data-section=appearance]')"), false);
     assert.equal(await js("Array.from(document.querySelectorAll('.settings-shell button')).some(e=>['Neutral','pith red'].includes(e.textContent))"), false);
     assert.equal(await js("!!document.querySelector('.evaluation-report')"), false);
@@ -174,8 +176,12 @@ export async function checkSettings(probe: { root: string; verify: boolean; cont
     await add('native-b'); await choose('Chat provider', 'native-b'); await choose('Hydration provider', 'native-a');
     await simplifiedGeneral();
     assert.equal(saved().activeProvider, 'native-a');
+    await js(`document.querySelector('[aria-label="Run the local read-only MCP server"]').click()`);
+    assert.equal(saved().wikiMcpEnabled, true);
     await button('Save');
     await until(() => js("Array.from(document.querySelectorAll('button')).some(e=>e.textContent==='Saved')"), 'Two providers saved');
+    await until(() => js("document.querySelector('.wiki-mcp-state')?.dataset.state === 'disabled'"), 'Local MCP disabled on save');
+    assert.equal(saved().wikiMcpEnabled, false);
     assert.equal(saved().activeProvider, 'native-b'); assert.equal(saved().hydrationProvider, 'native-a');
     await until(() => js("document.querySelector('.sidebar-settings')?.textContent.includes('native-b-model')"), 'Sidebar refreshes to saved chat model');
     assert(bootRequests >= 2, 'Rebuild starts a fresh bootstrap before the old reply arrives');

@@ -195,6 +195,7 @@ export const WatchDirectorySchema = z.object({
 });
 
 export const ConfigSchema = z.object({
+  wikiMcpEnabled: z.boolean().default(true),
   notifications: z.object({ enabled: z.boolean().default(false), sound: z.boolean().default(false) }).default({}),
   /** Optional content-free diagnostics; never enabled by ambient OTEL variables. */
   telemetry: z.object({ enabled: z.boolean().default(false), endpoint: z.string().optional(), apiKeyEnv: z.string().optional() }).optional(),
@@ -387,6 +388,7 @@ export const ConfigSchema = z.object({
 export type Config = z.infer<typeof ConfigSchema>;
 
 export interface ConfigOverrides {
+  wikiMcpEnabled?: boolean;
   notifications?: { enabled: boolean; sound: boolean };
   apiKey?: string;
   baseURL?: string;
@@ -666,6 +668,7 @@ function resolveConfig(file: Partial<Config>, overrides: ConfigOverrides): Confi
     // 路径里的 ~/ 在 schema parse 之后再展开（loadConfig 末尾统一处理）。
     watchDirs: overrides.watchDirs ?? file.watchDirs ?? [],
     watchAutoStart: overrides.watchAutoStart ?? file.watchAutoStart ?? DEFAULTS.watchAutoStart,
+    wikiMcpEnabled: overrides.wikiMcpEnabled ?? file.wikiMcpEnabled,
     notifications: overrides.notifications ?? file.notifications,
     // 默认放在 <wikiRoot>/output/transcripts/：raw transcripts 和 digest 条目共享 wiki 树根。
     // scanAll 递归扫描，子目录挡不住——这个路径会作为 ignoredDirs 传给 LibraryService 显式跳过。

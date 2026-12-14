@@ -328,7 +328,10 @@ export interface CliDTO {
   present: boolean;
 }
 
+export type WikiMcpStatus = { state: 'running'; url: string } | { state: 'disabled' | 'occupied' | 'unavailable' };
+
 export interface SettingsDTO {
+  wikiMcpEnabled?: boolean;
   notifications?: { enabled: boolean; sound: boolean };
   revision: string;
   activeProvider: string;
@@ -355,6 +358,7 @@ export interface SoulDTO {
 
 /** 保存载荷。providers 缺席 = 删除；newApiKey 仅在用户输入了新 key 时携带。 */
 export interface SettingsSaveDTO {
+  wikiMcpEnabled?: boolean;
   notifications?: { enabled: boolean; sound: boolean };
   expectedRevision: string;
   activeProvider: string;
@@ -621,6 +625,7 @@ export type EngineRequest =
   | { kind: 'session.digest'; sessionId: string; collection?: string }
   | { kind: 'session.abort'; sessionId: string }
   | { kind: 'approval.answer'; approvalId: string; answer: 'yes' | 'no' | 'always' }
+  | { kind: 'wikiMcp.status' }
   | { kind: 'library.collections' }
   | { kind: 'library.entries'; collection: string }
   | { kind: 'library.mentionTree' }

@@ -1,3 +1,4 @@
+import { WikiMcp } from './WikiMcp';
 import React from 'react';
 import { Updates } from './Updates';
 import { LocalProfileSettings } from './LocalProfileSettings';
@@ -325,6 +326,13 @@ export function Settings() {
             ]}
           />
         </Row>
+      </Section>
+      <Section title={t('wikiMcp.title')}>
+        <Row title={t('wikiMcp.toggle')} desc={t('wikiMcp.saveHint')}>
+          <Switch checked={draft.wikiMcpEnabled} label={t('wikiMcp.toggle')} disabled={selectionDisabled} tone="accent"
+            onChange={v => patch(d => ({ ...d, wikiMcpEnabled: v }))}/>
+        </Row>
+        {section === 'general' && <div style={{ padding: '14px 20px' }}><WikiMcp/></div>}
       </Section>
       <Maintenance disabled={saving} unsaved={dirty || stale} />
       </div>

@@ -164,6 +164,18 @@ export const zh = {
     "invalid_match": "旧资料匹配已失效，请重新读取并选择。"
   }
 },
+  wikiMcp: {
+    title: '外部 AI 接入', toggle: '启动本机只读 MCP 服务', saveHint: '随 Pith 启动，修改后保存生效。',
+    checking: '正在检查服务…', running: '运行中 · 本机只读 · Streamable HTTP',
+    disabled: '服务已关闭。可在「设置 → 通用」中开启并保存。',
+    occupied: '本机端口 17321 已被占用。请先关闭占用端口的程序，再重启 Pith。',
+    unavailable: '服务暂不可用，请检查 Pith 是否正常运行并重启应用。',
+    privacy: '无需密钥。本机其他进程也能读取当前资料库的 Wiki 和可用原文。客户端可能把结果发送给它使用的模型。可在「设置 → 通用」关闭。',
+    client: '选择客户端', command: '在终端执行一次，再重新连接客户端。其他支持 Streamable HTTP 的客户端可直接使用上面的地址。',
+    json: '将 pith 条目合并到 Cursor 的 ~/.cursor/mcp.json，保留原有服务。',
+    copy: '复制', copied: '已复制', try: '接入后，试着问一句',
+    prompt: '看看我的 Pith 里有哪些集合。从资料最多的集合选两篇笔记，分别用一句话概括，并标明出处。',
+  },
   integrations: {
     saved: '已保存', invalid: '配置有误', done: '完成',
     cwd: "工作目录（绝对路径，可留空）",

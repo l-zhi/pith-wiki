@@ -54,6 +54,23 @@
 
 ---
 
+## 让外部 AI 读取 Pith
+
+打开桌面应用，在「设置 → 通用 → 外部 AI 接入」查看运行状态，无需登录。登录后也可以从「技能与接入 → 外部 AI 接入」进入。支持 Streamable HTTP 的本机客户端可直接使用 `http://127.0.0.1:17321/mcp`。安装版自带服务，无需源码、Node.js 或模型密钥。
+
+选用对应的命令，执行一次后重新连接客户端。
+
+```bash
+codex mcp add pith --url http://127.0.0.1:17321/mcp
+claude mcp add --transport http --scope user pith http://127.0.0.1:17321/mcp
+```
+
+Cursor 配置可在应用中复制。试着问「从 Pith 找出我最近收集的读书笔记，核对原文并列出出处」。
+
+- 服务默认启动。完全退出应用、进入恢复副本或关闭开关并保存后，该实例不提供服务。端口被占用时请检查运行中的实例，关闭冲突程序后重启 Pith。
+- 仅提供 `wiki_collections`、`wiki_query`、`wiki_list`、`wiki_get`、`wiki_grep`（字面匹配）和 `wiki_read_source`。集合计数只包含可检索的 Wiki 和原文。服务不调用模型，也不提供飞书、微信读书或写入工具。
+- **本机访问无需密钥**。其他本机进程也可以读取当前资料库的 Wiki、路径和允许读取的原文。外部客户端可能将结果发给它的模型提供商。请勿转发端口。可在「设置 → 通用」关闭，或在启动前将 `config.json` 的 `wikiMcpEnabled` 设为 `false`。
+
 ## 独立只读 MCP 服务端（可选）
 
 将你的本地 Pith 知识库以只读 MCP 协议暴露给 Claude Desktop、Cursor 等外部客户端（不初始化聊天模型）：

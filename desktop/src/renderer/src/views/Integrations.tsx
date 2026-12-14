@@ -1,3 +1,4 @@
+import { WikiMcp } from './WikiMcp';
 import React from 'react';
 import { Blocks, Plug, Plus, X } from 'lucide-react';
 import feishuLogo from '../assets/brands/feishu.png?url';
@@ -56,7 +57,7 @@ function useErrorText() {
 
 export function Integrations() {
   const { t } = useTranslation(); const errorText = useErrorText();
-  const [tab, setTab] = React.useState<'connections' | 'skills'>('connections');
+  const [tab, setTab] = React.useState<'connections' | 'skills' | 'wikiMcp'>('connections');
   const [list, setList] = React.useState<McpListDTO | null>(null);
   const [weread, setWeRead] = React.useState<WeReadStatusDTO | null>(null);
   const [lark, setLark] = React.useState<LarkConnectionDTO | null>(null);
@@ -85,9 +86,10 @@ export function Integrations() {
   return <section className="ig-hub">
     <header className="ig-toolbar titlebar-drag"><Blocks size={17}/><strong>{t('integrations.title')}</strong>
       <div className="ig-tabs"><button aria-pressed={tab === 'connections'} onClick={() => setTab('connections')}>{t('integrations.connections')}</button>
-        <button aria-pressed={tab === 'skills'} onClick={() => setTab('skills')}>{t('integrations.skills')}</button></div></header>
+        <button aria-pressed={tab === 'skills'} onClick={() => setTab('skills')}>{t('integrations.skills')}</button>
+        <button aria-pressed={tab === 'wikiMcp'} onClick={() => setTab('wikiMcp')}>{t('wikiMcp.title')}</button></div></header>
     <div className="ig-scroll"><div className="ig-content">
-      {tab === 'skills' ? <><h1>{t('integrations.skills')}</h1><Skills section="skills" /></> : <>
+      {tab === 'wikiMcp' ? <><div className="ig-page-heading"><h1>{t('wikiMcp.title')}</h1></div><WikiMcp/></> : tab === 'skills' ? <><h1>{t('integrations.skills')}</h1><Skills section="skills" /></> : <>
         <div className="ig-page-heading"><div><h1>{t('integrations.heading')}</h1><p>{t('integrations.subtitle')}</p></div></div>
         <section><h2 className="ig-section-title">{t('integrations.common')}</h2><div className="ig-services">
           {(['lark', 'weread'] as const).map(kind => {

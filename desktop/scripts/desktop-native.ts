@@ -793,7 +793,19 @@ async function main() {
     } finally { dialog.showSaveDialog = nativeSave; }
     await js("document.querySelector('button[aria-label=关闭导出]').click()");
     await js("Array.from(document.querySelectorAll('aside button')).find(e=>/^(技能与接入|Skills & connections)/.test(e.textContent)).click()");
-    await until(() => js("document.querySelectorAll('.ig-tabs button').length===2"), 'Connections hub');
+    await until(() => js("document.querySelectorAll('.ig-toolbar .ig-tabs button').length===3"), 'Connections hub');
+    await js("document.querySelectorAll('.ig-toolbar .ig-tabs button')[2].click()");
+    const localUrl = 'http://127.0.0.1:17321/mcp';
+    await until(() => has('.wiki-mcp', 'codex mcp add pith --url ' + localUrl), 'Desktop Wiki MCP ready');
+    await js("document.querySelectorAll('.wiki-mcp .ig-tabs button')[1].click()");
+    await until(() => has('.wiki-mcp', 'claude mcp add --transport http --scope user pith ' + localUrl), 'Claude Code example');
+    await js("document.querySelectorAll('.wiki-mcp .ig-tabs button')[2].click()");
+    await until(() => has('.wiki-mcp', 'mcpServers'), 'Cursor example');
+    assert.deepEqual(JSON.parse(await js("document.querySelectorAll('.wiki-mcp code')[1].textContent")), { mcpServers: { pith: { url: localUrl } } });
+    assert.equal(await js("document.querySelectorAll('.wiki-mcp .wiki-mcp-copy').length"), 3, 'URL, client config and example prompt');
+    assert.equal(await has('.wiki-mcp', 'SKILL.md'), false);
+    await js("document.querySelectorAll('.ig-toolbar .ig-tabs button')[0].click()");
+    await until(() => js("!!document.querySelector('.ig-add-mcp')"), 'Back to connections');
     // Hold actual MCP responses to exercise cancellation and delayed test completion.
     // The service, transport, cleanup and request handling all remain real.
     const mcpNodeFlag = process.argv.indexOf('--node-executable');

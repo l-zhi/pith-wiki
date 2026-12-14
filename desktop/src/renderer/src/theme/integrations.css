@@ -77,3 +77,12 @@
 .ig-section-title .ig-add-mcp{margin-left:auto}
 .wr-settings{margin-top:16px}.wr-settings>summary{cursor:pointer;color:var(--text-secondary);padding:10px 0;font-size:13px}.wr-settings>.ig-fieldset{margin-top:12px}
 .wr-permissions{margin-top:18px}.wr-permissions small{display:block;margin-top:4px;color:var(--text-secondary);font-size:12px;line-height:1.5}
+
+.wiki-mcp {display:grid;grid-template-columns:minmax(0,1fr);gap:10px;font-size:13px;line-height:1.6}
+.wiki-mcp-state {display:flex;align-items:center;gap:8px;font-weight:600}
+.wiki-mcp-state[data-state=running]::before {content:'';width:8px;height:8px;border-radius:50%;background:var(--apple-green,#34c759)}
+.wiki-mcp p {margin:0;color:var(--text-secondary);overflow-wrap:anywhere}
+.wiki-mcp .ig-tabs {margin:8px 0 0;flex-wrap:wrap}
+.wiki-mcp-copy {display:flex;align-items:flex-start;gap:12px;background:var(--surface-sunken);border-radius:8px;padding:12px;margin-bottom:6px}
+.wiki-mcp-copy code {flex:1;min-width:0;white-space:pre-wrap;overflow-wrap:anywhere;user-select:text;padding-top:5px}
+.wiki-mcp button:focus-visible {outline:2px solid var(--accent);outline-offset:2px}
