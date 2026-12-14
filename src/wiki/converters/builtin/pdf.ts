@@ -11,7 +11,7 @@ import type { Converter } from '../types.js';
  *   - 显式调用 `destroy()` 释放底层 worker 句柄，避免 Node 进程因 pdfjs 残留 keep-alive
  *
  * 不做的事（v1 之外）：
- *   - 扫描 PDF 的 OCR：等真有需求再单独写一个 priority 更高的 `pdf-ocr` 转换器覆盖
+ *   - 扫描 PDF 的 OCR 由桌面端的 `pdf-ocr` 在提取文字层后按页处理
  *   - 提取图像/表格：pdf-parse 支持 getImage/getTable，但喂给 LLM 用文字就够
  */
 export const pdfParseConverter: Converter = {

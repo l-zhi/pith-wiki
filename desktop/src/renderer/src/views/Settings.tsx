@@ -10,7 +10,7 @@ import { Maintenance } from './Maintenance';
 import { useMaintenance } from '../maintenanceStore';
 import { ProviderModelFields } from './ProviderModelFields';
 import { ProviderDiagnostics } from './ProviderDiagnostics';
-import { toDraft, toPayload, settingsDraftChanged, refreshSettingsDraft, sameSettingsDraft, type Draft, type ProviderDraft } from './settingsDraft';
+import { visualTarget, requiresVisualConsent, toDraft, toPayload, settingsDraftChanged, refreshSettingsDraft, sameSettingsDraft, type Draft, type ProviderDraft } from './settingsDraft';
 import { useStore, type Theme } from '../store';
 import type {
   SettingsDTO,
@@ -60,6 +60,9 @@ export function Settings() {
   if (!settings || !draft) return <Shell>{loadStatus}<div className="settings-panel" key="profile" hidden={section !== 'profile'}><LocalProfileSettings/></div></Shell>;
 
   // Model purposes are part of the same draft; save them atomically with provider edits.
+  const visual = draft.visualParsing;
+  const target = visualTarget(draft);
+  const consentRequired = requiresVisualConsent(draft);
   const dirty = settingsDraftChanged(draft, settings);
   const stale = draft.expectedRevision !== settings.revision;
   const anyBusy = Object.values(chat).some((c) => c.busy);
@@ -133,7 +136,7 @@ export function Settings() {
 <div className="settings-save-bar" hidden={!dirty && !stale && !error && !['models', 'watch'].includes(section)}>
         <Button
           variant={confirmBusy ? 'destructive' : 'primary'}
-          disabled={!dirty || selectionDisabled}
+          disabled={!dirty || selectionDisabled || consentRequired}
           onClick={onSaveClick}
           iconLeft={saved && !dirty ? <Check size={15} /> : undefined}
         >
@@ -151,6 +154,7 @@ export function Settings() {
           </Button>
         )}
         {dirty && <span className="settings-unsaved" role="status">{t('settingsSections.unsaved')}</span>}
+        {consentRequired && <span role="status">{t('settings.visualPending')}</span>}
         {stale && !error && <span role="status">{t('settings.changedOnDisk')}</span>}
         {anyBusy && dirty && !confirmBusy && (
           <span style={{ fontSize: 'var(--text-caption)', color: 'var(--status-running)' }}>
@@ -273,6 +277,35 @@ export function Settings() {
             ]}
           />
         </Row>
+      </Section>
+
+      <Section title={t('settings.visualTitle')}>
+        <Row stacked title={t('settings.visualMode')} desc={t(!visual ? 'settings.localHint' :
+          visual.mode === 'auto' ? 'settings.autoHint' : 'settings.visionHint')}>
+          <Select aria-label={t('settings.visualMode')} disabled={selectionDisabled} value={visual?.mode ?? 'local'}
+            onChange={mode => patch(d => ({ ...d, visualParsing: mode === 'local' ? undefined : {
+              mode: mode === 'auto' ? 'auto' : 'vision', provider: d.visualParsing?.provider ?? '', baseURL: '', model: '',
+            } }))}
+            options={[
+              { value: 'local', label: t('settings.visualLocal') },
+              { value: 'auto', label: t('settings.visualAuto') },
+              { value: 'vision', label: t('settings.visualFirst') },
+            ]}/>
+        </Row>
+        {visual && <Row stacked title={t('settings.visualProvider')} desc={t('settings.visualHint')}>
+          <Select aria-label={t('settings.visualProvider')} disabled={selectionDisabled} value={visual.provider}
+            onChange={provider => patch(d => ({ ...d, visualParsing: { ...visual, provider, baseURL: '', model: '' } }))}
+            options={[{ value: '', label: t('settings.visualFollow') },
+              ...openaiProviders.map(p => ({ value: p.name.trim(), label: p.name.trim() }))]}/>
+          {target ? <label style={{ display: 'flex', gap: 8, marginTop: 12, alignItems: 'flex-start', fontSize: 'var(--text-caption)', lineHeight: 1.6, overflowWrap: 'anywhere' }}>
+            <input type="checkbox" checked={!consentRequired} disabled={selectionDisabled}
+              onChange={e => {
+                const approved = e.target.checked;
+                patch(d => ({ ...d, visualParsing: approved ? { ...visual, ...target } : undefined }));
+              }}/>
+            {t('settings.visualConsent', target)}
+          </label> : <p role="alert">{t('settings.visualMissing')}</p>}
+        </Row>}
       </Section>
 
       {/* ───── 区域 3：默认 API 对话模型 ───── */}

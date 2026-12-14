@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { hasPhysicalPages } from './sourceAnchor.js';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
@@ -109,11 +110,11 @@ async function prepare(ctx: Context, wikiPath: string, sourceMode: WikiVersionSo
       content = previous.content; textFormat = previous.metadata.textFormat; sourceLabel = '上次整理所用的原文快照';
     } else if (sourceMode === 'cache' || /\.(md|txt|markdown)$/i.test(file)) {
       content = decode(bytes);
-      if (sourceMode === 'cache' && entry.source.convertedBy === 'pdf-parse' && entry.source.convertedVersion === '2') textFormat = 'pdf-pages-v2';
+      if (sourceMode === 'cache' && hasPhysicalPages(entry.source.convertedBy, entry.source.convertedVersion)) textFormat = 'pdf-pages-v2';
     } else {
       const converter = ctx.converters.resolve(file);
       content = (await converter.convert({ filePath: file, bytes }, { signal: ctx.signal })).content;
-      if (converter.name === 'pdf-parse' && converter.version === '2') textFormat = 'pdf-pages-v2';
+      if (hasPhysicalPages(converter.name, converter.version)) textFormat = 'pdf-pages-v2';
     }
     check(ctx);
     if (resolveSafePath(value, 'read', ctx.safety) !== file || !read(file, 64 * 1024 * 1024).equals(bytes)) throw new WikiVersionError('source_changed');

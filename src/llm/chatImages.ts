@@ -33,3 +33,15 @@ export function readChatImagePart(part: unknown): ChatImage | undefined {
   const image = { mimeType: prefix.slice(5, -7), data: url.slice(comma + 1) };
   return isChatImage(image) ? image : undefined;
 }
+
+const DEEPSEEK_IMAGE_MODELS = new Set(['deepseek-flash', 'deepseek-v4-flash', 'deepseek-v4-flash-vision-exp']);
+
+/** Only infer image input for a documented model on its official API. */
+export function supportsCompatibleImageInput(baseURL: string, model: string): boolean {
+  if (!DEEPSEEK_IMAGE_MODELS.has(model)) return false;
+  try {
+    const url = new URL(baseURL);
+    return url.origin === 'https://api.deepseek.com' && ['/', '/v1', '/v1/'].includes(url.pathname)
+      && !url.username && !url.password && !url.search && !url.hash;
+  } catch { return false; }
+}

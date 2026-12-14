@@ -20,6 +20,7 @@ export interface ProviderDraft {
 }
 
 export interface Draft {
+  visualParsing?: SettingsDTO['visualParsing'];
   wikiMcpEnabled: boolean;
   notifications: { enabled: boolean; sound: boolean };
   expectedRevision: string;
@@ -33,6 +34,7 @@ export interface Draft {
 
 export function toDraft(s: SettingsDTO): Draft {
   return {
+    visualParsing: s.visualParsing,
     wikiMcpEnabled: s.wikiMcpEnabled ?? true,
     notifications: { enabled: s.notifications?.enabled ?? false, sound: s.notifications?.sound ?? false },
     expectedRevision: s.revision,
@@ -47,6 +49,7 @@ export function toDraft(s: SettingsDTO): Draft {
 
 export function toPayload(d: Draft): SettingsSaveDTO {
   return {
+    visualParsing: d.visualParsing ?? null,
     wikiMcpEnabled: d.wikiMcpEnabled,
     notifications: d.notifications,
     expectedRevision: d.expectedRevision,
@@ -79,4 +82,21 @@ export function refreshSettingsDraft(draft: Draft | null, baseline: SettingsDTO 
 
 export function sameSettingsDraft(a: Draft, b: Draft): boolean {
   return JSON.stringify(toPayload(a)) === JSON.stringify(toPayload(b));
+}
+
+export function visualTarget(d: Draft) {
+  const name = d.visualParsing?.provider || d.hydrationProvider.trim() || d.activeProvider.trim();
+  const provider = d.providers.find(p => p.kind === 'openai' && p.name.trim() === name);
+  if (!provider?.model.trim() || !name) return;
+  try {
+    const url = new URL(provider.baseURL.trim());
+    if (url.username || url.password || url.search || url.hash ||
+        !(url.protocol === 'https:' || url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname))) return;
+    return { baseURL: provider.baseURL.trim(), model: provider.model.trim() };
+  } catch { return; }
+}
+
+export function requiresVisualConsent(d: Draft) {
+  const target = visualTarget(d);
+  return !!d.visualParsing && (!target || target.baseURL !== d.visualParsing.baseURL || target.model !== d.visualParsing.model);
 }

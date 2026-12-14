@@ -10,7 +10,7 @@ import type { Entry } from '../types.js';
 import { ConverterRegistry } from '../converters/registry.js';
 import type { ConverterCache, CacheKey } from '../converters/cache.js';
 import { cacheKey, cacheKeyString, NullConverterCache } from '../converters/cache.js';
-import { EmptyConversionError, type ConvertProgress, type Converter } from '../converters/types.js';
+import { EmptyConversionError, type ConvertOutput, type ConvertProgress, type Converter } from '../converters/types.js';
 import { defaultConverters } from '../converters/index.js';
 import { writeCacheSidecar, writeImageSidecar } from '../converters/sidecar.js';
 import { isImageSource, readImageBytes, readRetainedImage } from '../imageSource.js';
@@ -351,11 +351,20 @@ async function processReadableJob(absFile: string, ctx: ProcessJobCtx, access: {
     };
   }
 
+  // A forced converter must not opt an unrelated file type into image uploads.
+  const variant = ctx.processing !== 'source' && !version && retained === undefined &&
+    converter.wikiVariant?.extensions?.includes(path.extname(absFile).toLowerCase()) ? converter.wikiVariant : undefined;
+  if (variant) converter = variant;
+  // A diagram may have no literal labels. Its interpretation is never source text.
+  const usable = (out: ConvertOutput) => typeof out.content === 'string' && Boolean(
+    out.content.trim() || (variant && typeof out.meta?.visualNotes === 'string' && out.meta.visualNotes.trim()),
+  );
+
   // 转换：先查缓存，miss 再调 convert()
   const cache = version || retained !== undefined ? new NullConverterCache() : ctx.cache ?? new NullConverterCache();
   const key: CacheKey = cacheKey(bytes, converter.name, converter.version);
   const convertedVersion = retained !== undefined ? ctx.parsedSource?.convertedVersion : converter.version ?? '1';
-  let convOut: { content: string; meta?: Record<string, unknown> };
+  let convOut: ConvertOutput;
   let cacheHit = false;
   try {
     if (!version && retained === undefined && isImageSource(absFile)) {
@@ -374,20 +383,20 @@ async function processReadableJob(absFile: string, ctx: ProcessJobCtx, access: {
     const stored = await cache.get(key);
     access.check();
     // Empty derived data is a cache miss, not evidence that the original is empty.
-    const cached = stored && typeof stored.content === 'string' && stored.content.trim() ? stored : null;
+    const cached = stored && usable(stored) ? stored : null;
     if (cached) {
       convOut = { content: cached.content, meta: cached.meta };
       cacheHit = true;
     } else {
       convOut = await converter.convert(
         { filePath: absFile, bytes },
-        { signal: ctx.signal, onProgress: ctx.onConvertProgress },
+        { signal: ctx.signal, onProgress: ctx.onConvertProgress, assertCurrent: () => access.check() },
       );
     }
     // Cached text is subject to the same body and cancellation checks as a new
     // conversion. A delayed parser must not publish its result after cancellation.
     access.check();
-    if (!convOut.content || convOut.content.trim().length === 0) {
+    if (!usable(convOut)) {
       throw new EmptyConversionError(
         `${converter.name} produced empty output for ${path.basename(absFile)}`,
       );
@@ -417,7 +426,7 @@ async function processReadableJob(absFile: string, ctx: ProcessJobCtx, access: {
   //   <wikiRoot>/<collection>/<subpath?>/.cache/<basename>.md
   // 持久队列也保留 passthrough 文本，确保 Wiki 失败后原文仍可独立阅读。
   // 同内容复用已有 sidecar；转换结果变化时另存，旧引用保持有效。
-  // 持久队列要求副本和解析回执都保存成功才调用模型；独立 batch 沿用原有回退。
+  // 持久队列要求副本和解析回执都保存成功才调用 Wiki 整理模型；独立 batch 沿用原有回退。
   let cachePath: string | undefined = retained !== undefined ? ctx.parsedSource!.cachePath : undefined;
   if (!version && retained === undefined && (!PASSTHROUGH_CONVERTERS.has(converter.name) || ctx.onParsed)) {
     try {
@@ -471,6 +480,7 @@ async function processReadableJob(absFile: string, ctx: ProcessJobCtx, access: {
       entry = await ctx.hydrator.hydrate({
         signal: ctx.signal,
         rawContent: convOut.content,
+        ...(variant && convOut.meta?.visualNotes ? { visualNotes: convOut.meta.visualNotes } : {}),
         collectionId: ctx.collection,
         source: {
           type: 'file',

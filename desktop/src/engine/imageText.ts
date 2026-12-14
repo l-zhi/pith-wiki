@@ -175,6 +175,7 @@ async function runNativeOutput(binary: string, args: string[], bytes: Buffer, si
         if (code !== 0) {
           if (mode === 'source') throw new Error('原文读取未正常结束。');
           const data = JSON.parse(output.toString('utf8'));
+          if (data?.error === 'invalid_image' || data?.error === 'image_too_large') throw new EmptyConversionError(failure[data.error]);
           throw new Error(failure[data?.error] ?? '本地图片识别失败。');
         }
         resolve(output);

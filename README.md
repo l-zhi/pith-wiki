@@ -54,6 +54,17 @@ Get the latest desktop installer from [GitHub Releases](https://github.com/l-zhi
 
 ---
 
+## Images and scans
+
+Open **Settings → Providers & models → Images and scans**. Recognition defaults to local processing with Apple Vision on macOS 13 or later. Generating a Wiki still sends the extracted text to the document model.
+
+- **Automatic** uses a vision model when local OCR is unavailable, fails, or detects sparse or low-confidence text. **Prefer vision model** skips local OCR.
+- Use the document model or select a separate image-capable API. Confirm the destination and save. Approval includes Wiki jobs from watched folders. Changing the endpoint or model requires confirmation again. Previews and source-only jobs never send images.
+- Pith supports PNG, JPEG and scanned PDFs. It first extracts the PDF text layer and recognizes only image-bearing pages with sparse or damaged text, up to 30 scan pages per PDF. Diagram interpretations inform the Wiki and stay separate from the source transcription.
+- The provider receives re-encoded images or page renders. Sensitive details in pixels remain visible and each page may incur charges. Select **Local recognition only** and save to turn this off. Changing modes leaves existing Wikis intact.
+
+---
+
 ## Connect external AI clients to Pith
 
 Open **Settings → General → External AI** without signing in, or **Skills & connections → External AI** when signed in. The desktop app serves Streamable HTTP at `http://127.0.0.1:17321/mcp` while running. No source checkout, Node.js installation or model key is needed.

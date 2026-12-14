@@ -28,6 +28,8 @@ export interface Converter {
   extensions?: string[];
   /** 自定义匹配；返回 true 视为可处理。与 extensions 同时存在则任一命中即可。 */
   match?(filePath: string, mime?: string): boolean;
+  /** Optional opt-in converter for Wiki jobs only. Never used by previews or source-only jobs. */
+  wikiVariant?: Converter;
   /** Optional full decode check before retaining a binary original or using a cached conversion. */
   validateInput?(input: ConvertInput, ctx: ConvertContext): Promise<void>;
   convert(input: ConvertInput, ctx: ConvertContext): Promise<ConvertOutput>;
@@ -41,13 +43,15 @@ export interface ConvertInput {
 }
 
 export interface ConvertOutput {
-  /** 喂给 hydrator 的 markdown / 纯文本。空字符串会被上游判为转换失败。 */
+  /** 喂给 hydrator 的 markdown / 纯文本。无文字的图表可单独提供 visualNotes。 */
   content: string;
   /** 可选元数据：标题、页数、警告等。会被一起写进缓存，便于 UI 展示。 */
   meta?: ConvertMeta;
 }
 
 export interface ConvertMeta {
+  /** Model interpretation is separate from the transcription used for quotes. */
+  visualNotes?: string;
   title?: string;
   pages?: number;
   warnings?: string[];
@@ -56,6 +60,8 @@ export interface ConvertMeta {
 }
 
 export interface ConvertContext {
+  /** Recheck current source access before each external operation. */
+  assertCurrent?(): void;
   /** 请求被取消（CLI Ctrl+C / Electron 关页）时触发；转换器要尽快退出。 */
   signal?: AbortSignal;
   /**
