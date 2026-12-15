@@ -22,7 +22,9 @@ export function importedSourceFile(root: string, namespace: Namespace, binding: 
   return path.join(fs.realpathSync(root), '.sources', namespace, binding, `${hash(sourceId)}.md`);
 }
 
-function directory(root: string, namespace: string, binding: string): string {
+export function ensureSourceDirectory(root: string, namespace: Namespace | 'local', binding: string): string {
+  if (!['weread', 'lark', 'versions', 'local'].includes(namespace) || !/^[a-z0-9-]{1,128}$/.test(binding))
+    throw new SourceImportError('invalid_source');
   let parent = root;
   for (const name of ['.sources', namespace, binding]) {
     parent = path.join(parent, name);
@@ -34,7 +36,7 @@ function directory(root: string, namespace: string, binding: string): string {
   }
   return parent;
 }
-function syncDirectory(dir: string): void {
+export function syncDirectory(dir: string): void {
   if (process.platform === 'win32') return;
   const fd = fs.openSync(dir, 'r'); try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
 }
@@ -91,7 +93,7 @@ export function commitImportedSource(options: {
   assertCurrent();
   const root = fs.realpathSync(library.getWikiRoot());
   assertCurrent();
-  directory(root, namespace, binding);
+  ensureSourceDirectory(root, namespace, binding);
   let result: SourceImportResult = { status: 'queued' };
   // Share queue admission lock with all workers/imports; no separate import manifest or DB.
   queue.mutate(state => {

@@ -1,3 +1,4 @@
+import { supportsCompatibleImageInput } from './chatImages.js';
 import {
   createModels,
   createProvider,
@@ -46,18 +47,6 @@ import type { ChatClient } from './transport.js';
 
 /** pith 用不到 pi-ai 的成本目录，给自定义 provider 一份零成本占位。 */
 const ZERO_COST = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } as const;
-const DEEPSEEK_IMAGE_MODELS = new Set(['deepseek-flash', 'deepseek-v4-flash', 'deepseek-v4-flash-vision-exp']);
-
-/** Only infer image input for a documented model on its official API. */
-function supportsCompatibleImageInput(baseURL: string, model: string): boolean {
-  if (!DEEPSEEK_IMAGE_MODELS.has(model)) return false;
-  try {
-    const url = new URL(baseURL);
-    return url.origin === 'https://api.deepseek.com' && ['/', '/v1', '/v1/'].includes(url.pathname)
-      && !url.username && !url.password && !url.search && !url.hash;
-  } catch { return false; }
-}
-
 export interface PiAiClientOptions {
   /** 覆盖模型解析（测试注入 faux provider 用）。 */
   models?: Models;

@@ -330,7 +330,16 @@ export interface CliDTO {
 
 export type WikiMcpStatus = { state: 'running'; url: string } | { state: 'disabled' | 'occupied' | 'unavailable' };
 
+export interface VisualParsingDTO {
+  mode: 'auto' | 'vision';
+  /** Empty follows the Wiki provider, subject to the same approved target. */
+  provider: string;
+  baseURL: string;
+  model: string;
+}
+
 export interface SettingsDTO {
+  visualParsing?: VisualParsingDTO;
   wikiMcpEnabled?: boolean;
   notifications?: { enabled: boolean; sound: boolean };
   revision: string;
@@ -358,6 +367,7 @@ export interface SoulDTO {
 
 /** 保存载荷。providers 缺席 = 删除；newApiKey 仅在用户输入了新 key 时携带。 */
 export interface SettingsSaveDTO {
+  visualParsing?: VisualParsingDTO | null;
   wikiMcpEnabled?: boolean;
   notifications?: { enabled: boolean; sound: boolean };
   expectedRevision: string;
@@ -550,6 +560,7 @@ export interface ScheduleSavePayload {
 }
 
 export interface BootstrapDTO {
+  importExtensions?: string[];
   /** Absent when the renderer is connected to an engine predating this field. */
   chatImageMode?: 'vision' | 'ocr' | 'unsupported';
   /** Engine-only offline recovery rehearsal; no live profile is activated. */
@@ -626,6 +637,7 @@ export type EngineRequest =
   | { kind: 'session.abort'; sessionId: string }
   | { kind: 'approval.answer'; approvalId: string; answer: 'yes' | 'no' | 'always' }
   | { kind: 'wikiMcp.status' }
+  | { kind: 'library.importFiles'; collection: string; files: import('./fileImport.js').ImportSelection[] }
   | { kind: 'library.collections' }
   | { kind: 'library.entries'; collection: string }
   | { kind: 'library.mentionTree' }

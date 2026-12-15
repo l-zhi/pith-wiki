@@ -554,6 +554,7 @@ export function SidebarItem({
   count,
   trailing,
   locked = false,
+  importCollection,
   title,
   selected = false,
   dotTone,
@@ -566,6 +567,7 @@ export function SidebarItem({
   count?: number | null;
   trailing?: React.ReactNode;
   locked?: boolean;
+  importCollection?: string;
   title?: string;
   selected?: boolean;
   dotTone?: string;
@@ -581,6 +583,7 @@ export function SidebarItem({
       title={title}
       aria-current={selected ? 'page' : undefined}
       aria-haspopup={locked ? 'dialog' : undefined}
+      data-import-collection={importCollection}
       data-account-locked={locked ? 'true' : undefined}
       onClick={onClick}
       onContextMenu={onContextMenu}

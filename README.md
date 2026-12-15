@@ -29,6 +29,7 @@ Get the latest desktop installer from [GitHub Releases](https://github.com/l-zhi
 ## Core Capabilities
 
 - **Plain-Markdown LLM Wiki & Original Source Separation** — Keep original files untouched while optionally hydrating them into structured Markdown Wikis with frontmatter, tags, links, edit history, and one-click export. Failed Wiki jobs never discard collected sources.
+- **File import** — Drop files onto the window or a sidebar collection, or choose files in the collection list. Confirm once to save local copies, parse them, and generate Wiki entries using your configured model.
 - **Multi-Format Ingestion & Local OCR** — Watch local folders (such as an Obsidian vault) and map first-level subfolders into collections. Built-in parsers for `.md`, `.txt`, `.pdf`, `.docx`, `.html`, `.eml`, plus native macOS Vision OCR for PNG/JPEG images.
 - **Fast Search, Tag Filters & Knowledge Graph** — Global search opens with your 10 most recent items, supports collection path + topic-grouped multi-tag filters and on-demand full-text source search. Explore links in an interactive WebGL knowledge graph.
 - **Cited AI Chat with Long Context & Image Input** — Works with DeepSeek, Qwen, OpenAI, or any OpenAI-compatible API. Scope answers explicitly with `@collection` / `@entry`, paste or upload up to 4 images per message (vision models or macOS OCR), with a 512K default context budget, automatic history summarization, and an outbound secret filter on by default.
@@ -51,6 +52,17 @@ Get the latest desktop installer from [GitHub Releases](https://github.com/l-zhi
 - **Offline local workspace**: Reading, browsing, searching, editing, graph exploration, task management, and chat history work locally without signing in. Disconnecting Feishu or WeRead stops remote calls while keeping committed local copies readable and searchable.
 - **Optional Pith email account**: Signing in via email verification code (in **Settings → Personal details**, or by clicking **Skills & connections** / **Schedule** in the sidebar) unlocks the **Skills & connections** and **Schedule** views. Your email is used solely for account verification; sessions are encrypted with OS `safeStorage`, and your local knowledge base stays offline on your machine.
 - **Scheduled task boundary**: Pith is a desktop-local app — scheduled tasks run only while the desktop engine is running, with catch-up rules on relaunch.
+
+---
+
+## Images and scans
+
+Open **Settings → Providers & models → Images and scans**. Recognition defaults to local processing with Apple Vision on macOS 13 or later. Generating a Wiki still sends the extracted text to the document model.
+
+- **Automatic** uses a vision model when local OCR is unavailable, fails, or detects sparse or low-confidence text. **Prefer vision model** skips local OCR.
+- Use the document model or select a separate image-capable API. Confirm the destination and save. Approval includes Wiki jobs from watched folders. Changing the endpoint or model requires confirmation again. Previews and source-only jobs never send images.
+- Pith supports PNG, JPEG and scanned PDFs. It first extracts the PDF text layer and recognizes only image-bearing pages with sparse or damaged text, up to 30 scan pages per PDF. Diagram interpretations inform the Wiki and stay separate from the source transcription.
+- The provider receives re-encoded images or page renders. Sensitive details in pixels remain visible and each page may incur charges. Select **Local recognition only** and save to turn this off. Changing modes leaves existing Wikis intact.
 
 ---
 

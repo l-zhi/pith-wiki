@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import type { Entry } from './types.js';
 import { resolveSafePath, type SafetyOptions } from '../tools/safety.js';
 import { parseFrontmatter } from '../frontmatter.js';
-import { sourcePdfPages, type SourcePage } from './sourceAnchor.js';
+import { hasPhysicalPages, sourcePdfPages, type SourcePage } from './sourceAnchor.js';
 
 const TEXT_EXTENSIONS = new Set(['.md', '.markdown', '.txt', '.text', '.html', '.htm', '.eml', '.json', '.csv', '.xml', '.log', '.yaml', '.yml', '.rst']);
 export function isSourceTextPath(file: string): boolean {
@@ -49,7 +49,7 @@ export function readEntrySource(entry: Pick<Entry, 'source'>, safety: SafetyOpti
       if (buffer.subarray(0, bytesRead).includes(0)) return { ...unavailable('原文不是可预览的文本。'), bytesRead };
       const decoder = new StringDecoder('utf8');
       let text = decoder.write(buffer.subarray(0, bytesRead));
-      let paginated = Boolean(entry.source.cachePath && entry.source.convertedBy === 'pdf-parse' && entry.source.convertedVersion === '2');
+      let paginated = Boolean(entry.source.cachePath && hasPhysicalPages(entry.source.convertedBy, entry.source.convertedVersion));
       // A bounded reading preview, not a job integrity check. Keep the captured
       // original's own frontmatter while hiding the outer request receipt.
       if (entry.source.convertedBy === 'wiki-version-snapshot') {

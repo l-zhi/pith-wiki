@@ -31,9 +31,12 @@ On first launch, Pith opens a lightweight model setup modal:
 
 ## 3. Bring In Your Knowledge
 
-Your library stays as plain Markdown under `~/.pith-wiki/wiki-data/`, and Pith never modifies or deletes your external original files.
+Pith stores Markdown entries and retained sources under `~/.pith-wiki/wiki-data/` by default. Your external originals stay unchanged.
 
-- **Watched folders (recommended for Obsidian / local note folders)**: open **Settings → Watched folders**, choose a folder (optionally mapping first-level subfolders into collections), preview the file count, and enable. Supports `.md`, `.txt`, `.pdf`, `.docx`, `.html`, `.eml`, and PNG/JPEG images (macOS Vision OCR). Monitor progress in **Dashboard**.
+- **File import** — Drop files on a sidebar collection or into the window, or use the import button in the collection list. For an empty library, start in the sidebar and create a collection in the dialog. Confirm the files and collection to save copies under `.sources/local/`, parse them, and generate Wiki entries with the configured model. Choose **View** when ready or check **Dashboard** for progress and failures. Reimporting the same path preserves the existing copy and Wiki. Each batch accepts up to 50 files totaling 512 MB, with a 64 MB limit per image and 256 MB for each other file.
+
+- **Images and scans** — Recognition defaults to local OCR. To use a vision model, open **Settings → Providers & models → Images and scans**, choose **Automatic** or **Prefer vision model**, confirm the destination and save.
+- **Watched folders (recommended for Obsidian / local note folders)**: open **Settings → Watched folders**, choose a folder (optionally mapping first-level subfolders into collections), preview the file count, and enable. Supports `.md`, `.txt`, `.pdf`, `.docx`, `.html`, `.eml`, and PNG/JPEG images (macOS Vision OCR or an approved vision model). Monitor progress in **Dashboard**.
 - **Manual creation & chat**: click **`+`** next to Collections to create a Markdown Wiki entry directly, or paste images/screenshots into **Chat**.
 - **Integrations & scheduled tasks**: click **Skills & connections** or **Schedule** in the sidebar and sign in with an email verification code to unlock external MCP servers (`stdio` / Streamable HTTP / SSE), Feishu/Lark import, WeRead notes/shelf access, and scheduled digest tasks.
 

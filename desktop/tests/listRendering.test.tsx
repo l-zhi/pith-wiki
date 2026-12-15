@@ -114,3 +114,18 @@ it('shows outputs as a bounded continuous list with folder hierarchy and no pagi
   expect(html).toContain('Report 0');
   expect(html).not.toContain('Report 128');
 });
+
+it('offers a single import action for a collection or a first import, excluding output', () => {
+  const collection = { id: 'work', count: 2 };
+  const output = { id: 'reports', count: 0, output: true };
+  fixture.state = { nav: 'library', collection: 'work', collections: [collection, output], libraryPath: [],
+    entries: [], localProfile: { name: 'Local' } };
+  const render = () => renderToStaticMarkup(<><Sidebar/><MiddleColumn/></>);
+  expect(render().match(/class="fi-trigger"/g)).toHaveLength(1);
+  expect(render()).toContain('data-import-collection="work"');
+  expect(render()).not.toContain('data-import-collection="reports"');
+  fixture.state.collection = 'reports';
+  expect(render()).not.toContain('class="fi-trigger"');
+  fixture.state.collections = [output];
+  expect(render().match(/class="fi-trigger"/g)).toHaveLength(1);
+});

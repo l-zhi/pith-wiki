@@ -195,6 +195,11 @@ export const WatchDirectorySchema = z.object({
 });
 
 export const ConfigSchema = z.object({
+  // The approved destination is pinned. Changing provider/model never transfers consent.
+  visualParsing: z.object({
+    mode: z.enum(['auto', 'vision']), provider: z.string(),
+    baseURL: z.string().min(1), model: z.string().min(1),
+  }).optional(),
   wikiMcpEnabled: z.boolean().default(true),
   notifications: z.object({ enabled: z.boolean().default(false), sound: z.boolean().default(false) }).default({}),
   /** Optional content-free diagnostics; never enabled by ambient OTEL variables. */
@@ -668,6 +673,7 @@ function resolveConfig(file: Partial<Config>, overrides: ConfigOverrides): Confi
     // 路径里的 ~/ 在 schema parse 之后再展开（loadConfig 末尾统一处理）。
     watchDirs: overrides.watchDirs ?? file.watchDirs ?? [],
     watchAutoStart: overrides.watchAutoStart ?? file.watchAutoStart ?? DEFAULTS.watchAutoStart,
+    visualParsing: file.visualParsing,
     wikiMcpEnabled: overrides.wikiMcpEnabled ?? file.wikiMcpEnabled,
     notifications: overrides.notifications ?? file.notifications,
     // 默认放在 <wikiRoot>/output/transcripts/：raw transcripts 和 digest 条目共享 wiki 树根。

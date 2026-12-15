@@ -321,13 +321,17 @@ app.whenReady().then(() => {
       recovery = reader; await reader.open(); return { ok: true };
     } finally { openingRecovery = false; }
   });
-  ipcMain.on('bridge', (event, msg: unknown) => {
+  for (const channel of ['bridge', 'bridge.importFiles']) ipcMain.on(channel, (event, msg: unknown) => {
     if (!isBridgeMessage(msg) || msg.t !== 'req') return;
     if (recovery?.owns(event)) { recovery.forward(msg); return; }
     if (!mainFrame(event)) return;
     // Lifecycle receipts belong to main; renderer requests cannot freeze/resume
     // the host or impersonate the upgrade owner's operation.
-    const unavailable = isQuitting || updateOwnsEngine || !engine || msg.clientId?.startsWith('main-') ||
+    const importing = channel === 'bridge.importFiles';
+    // Only preload can supply native Files on the dedicated channel.
+    const unavailable = importing !== (msg.req.kind === 'library.importFiles') ||
+      (importing && event.senderFrame?.url.split('#')[0] !== rendererDocument) ||
+      isQuitting || updateOwnsEngine || !engine || msg.clientId?.startsWith('main-') ||
       ['app.shutdown', 'app.prepareUpdate', 'app.resumeUpdate', 'app.updateStatus', 'library.outputExportSource'].includes(msg.req.kind);
     try {
       if (unavailable) throw new Error('engine is unavailable');

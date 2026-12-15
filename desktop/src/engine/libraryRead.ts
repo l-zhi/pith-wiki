@@ -23,6 +23,10 @@ export function sourceDirectory(entry: { collection: string; subpath?: string; s
   };
   const wiki = paths.resolve(config.wikiRoot);
   const relativeWiki = paths.relative(wiki, file).split(paths.sep);
+  // Manually imported files belong directly to their collection. Hide the private copy's hash.
+  if (relativeWiki[0] === '.sources' && relativeWiki[1] === 'local' && relativeWiki.length === 4) {
+    return { ...fallback, sourceExtension: paths.extname(file).slice(1).toUpperCase() };
+  }
   // Imported service copies keep a human-sized service root, not binding/hash folders.
   if (relativeWiki[0] === '.sources' && ['lark', 'weread', 'mcp'].includes(relativeWiki[1]) && relativeWiki.length >= 4) {
     return { browsePath: [paths.join(wiki, '.sources', relativeWiki[1])], sourceExtension: 'MD' };

@@ -16,6 +16,7 @@ import { useTranslation } from 'react-i18next';
 import i18n from '../i18n';
 import { Button, EntryListItem, IconButton, Input, Spinner, StatusDot } from '../ds';
 import { useStore } from '../store';
+import { ImportButton } from './FileImport';
 import { CreateWiki } from './CreateWiki';
 import { LIST_PAGE_SIZE, ListPagination, useListPage } from '../components/ListPagination';
 import { TagFilter } from '../components/TagFilter';
@@ -191,6 +192,7 @@ function EntryColumn({ focusAfterNavigation }: { focusAfterNavigation: React.Mut
   return <ColumnShell><div className="lb-browser" style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
     <header className="lb-header titlebar-drag"><Folder size={19} /><h2 title={title}>{title}</h2>
       <button className="lb-icon global-search-trigger" title="新建文档" aria-label="新建文档" onClick={() => setCreating(true)}><Plus size={19}/></button></header>
+    {!output && <ImportButton />}
     {path.length > 0 && <nav className="lb-breadcrumbs" aria-label="文件夹路径"><div>
       <button onClick={() => { focusAfterNavigation.current = true; goToPath(0); }}>{title}</button>
       {path.map((part, index) => <React.Fragment key={index}><ChevronRight size={12} />

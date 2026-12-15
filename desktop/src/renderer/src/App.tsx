@@ -1,6 +1,7 @@
 import React from 'react';
 import { RecoveryView } from './views/RecoveryView';
 import { GlobalLibrarySearch } from './views/LibrarySearch';
+import { FileImport } from './views/FileImport';
 import { Sidebar } from './views/Sidebar';
 import { MiddleColumn } from './views/MiddleColumn';
 import { ChatPane } from './views/ChatPane';
@@ -89,8 +90,10 @@ export function App() {
   return (
     <ErrorBoundary>
       <div style={{ display: 'flex', height: '100%', width: '100%', overflow: 'hidden' }}>
-        <Sidebar />
-      <MiddleColumn />
+        <FileImport>
+          <Sidebar />
+          <MiddleColumn />
+        </FileImport>
       <main style={{ flex: 1, minWidth: 0, height: '100%' }}>
         {nav === 'chat' && <ChatPane />}
         {nav === 'library' && <EntryReader />}

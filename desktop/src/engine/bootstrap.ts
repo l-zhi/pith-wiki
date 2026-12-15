@@ -19,6 +19,9 @@ import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { runSkillCommandProbe } from './skillCommandProbe.js';
 import { previewWatchFolder, mergeWatchDirectory, assertWatchFolderOverlap } from './watchFolders.js';
+import { release as osRelease } from 'node:os';
+import { approvedVisionRoute, createVisionReader } from './visualModel.js';
+import { visualConverters } from './visualImport.js';
 import { imageTextConverter, sourceAvailabilityChecker, watchPlaceholderResolver, sourceBytesReader } from './imageText.js';
 import { isChatImage, MAX_CHAT_IMAGES } from '@core/llm/chatImages.js';
 import { retainedImagePath } from '@core/wiki/imageSource.js';
@@ -49,6 +52,7 @@ import { defaultSystemPrompt } from '@core/llm/systemPrompt.js';
 import { applyProviderModelSettings } from './providerModelSettings.js';
 import { probeProvider, ProviderProbeError } from './providerProbe.js';
 import { observeTaskCompletions } from './taskCompletion.js';
+import { importFiles } from './fileImport.js';
 import { collectionFolders } from './collectionFolders.js';
 import { libraryGraph } from './libraryGraph.js';
 import { readEntrySource, searchLibraryCandidates, normalizeLibrarySearch, isRecentLibrarySearch, sourceDirectory } from './libraryRead.js';
@@ -241,12 +245,18 @@ async function initServices(): Promise<Services> {
     // 解析失败的 .md 不再静默消失——报到通知区，用户能看到「哪个文件、为什么没进库」。
     onWarn: (m) => emitNotice('warning', `library: ${m}`),
   });
-  const imageConverter = process.platform === 'darwin' && process.env.PITH_IMAGE_TEXT_HELPER
-    ? imageTextConverter(process.env.PITH_IMAGE_TEXT_HELPER) : undefined;
+  const helper = process.platform === 'darwin' && process.env.PITH_IMAGE_TEXT_HELPER && fs.existsSync(process.env.PITH_IMAGE_TEXT_HELPER)
+    ? process.env.PITH_IMAGE_TEXT_HELPER : undefined;
+  const imageConverter = helper && parseInt(osRelease(), 10) >= 22 ? imageTextConverter(helper) : undefined;
+  let vision: ReturnType<typeof createVisionReader>;
+  if (!recovery && !config.readOnly) {
+    try { vision = createVisionReader(config); }
+    catch { emitNotice('warning', '视觉模型配置已变化，已暂停发送图片。请在模型设置中重新确认。'); }
+  }
   const converters = buildConverterPipeline({
     wikiRoot: config.wikiRoot,
     cacheConverted: config.cacheConverted,
-    extras: imageConverter ? [imageConverter] : [],
+    extras: visualConverters(imageConverter, vision),
   });
   const soul = recovery ? { content: '', sources: [] } : loadSoul({ soulFile: config.soulFile, workspaceRoot: config.workspaceRoot });
   const skillRegistry = await buildSkillRegistry({
@@ -516,8 +526,8 @@ async function initServices(): Promise<Services> {
             let failed!: (error: unknown) => void;
             const watcherReady = new Promise<void>((resolve, reject) => { ready = resolve; failed = reject; });
             watcherDone = runWatcher({
-              resolvePlaceholder: process.platform === 'darwin' && process.env.PITH_IMAGE_TEXT_HELPER
-                ? watchPlaceholderResolver(process.env.PITH_IMAGE_TEXT_HELPER) : undefined,
+              resolvePlaceholder: helper
+                ? watchPlaceholderResolver(helper) : undefined,
               onReady: ready,
               store,
               targets: config.watchDirs,
@@ -546,10 +556,10 @@ async function initServices(): Promise<Services> {
           if (ac.signal.aborted) throw new Error('Engine startup was cancelled');
           workerDone = runQueue({
             telemetry,
-            readSourceBytes: process.platform === 'darwin' && process.env.PITH_IMAGE_TEXT_HELPER
-              ? sourceBytesReader(process.env.PITH_IMAGE_TEXT_HELPER) : undefined,
-            checkSourceAvailability: process.platform === 'darwin' && process.env.PITH_IMAGE_TEXT_HELPER
-              ? sourceAvailabilityChecker(process.env.PITH_IMAGE_TEXT_HELPER) : undefined,
+            readSourceBytes: helper
+              ? sourceBytesReader(helper) : undefined,
+            checkSourceAvailability: helper
+              ? sourceAvailabilityChecker(helper) : undefined,
             store,
             runningControllers,
             executeScheduled: async (job, signal, waitForApproval) => {
@@ -864,6 +874,7 @@ async function handle(req: EngineRequest): Promise<unknown> {
       return {
         ready: s.config.apiKey.length > 0,
         chatImageMode: s.chatImageMode,
+        importExtensions: s.converters.registry.extensions(),
         // 委托型 CLI（claude-code/codex）没有 apiKey（走订阅），不该被当成"未配置"而弹引导页
         needsOnboarding: !s.recovery && s.config.apiKey.length === 0 && s.config.providerKind === 'openai',
         recoveryCopy: s.recovery?.directory,
@@ -931,6 +942,17 @@ async function handle(req: EngineRequest): Promise<unknown> {
       requireSvc().sessions.answerApproval(req.approvalId, req.answer);
       return { ok: true };
     case 'wikiMcp.status': return requireSvc().wikiMcp?.status ?? { state: 'disabled' };
+    case 'library.importFiles': {
+      const s = requireSvc();
+      const results = await importFiles({
+        library: s.library, store: s.store, registry: s.converters.registry,
+        output: s.config.digestCollection, outputDir: s.config.outputDir,
+        signal: AbortSignal.any([s.signal, AbortSignal.timeout(90_000)]),
+        writable: () => !s.config.readOnly && s.workerMode === 'self',
+      }, req.collection, req.files);
+      bridge.emit({ kind: 'queue.update', digest: queueDigest(s) });
+      return results;
+    }
     case 'library.collections': {
       const s = requireSvc();
       s.library.refreshIfStale(); // 捕捉 write_file 等绕过 put 的直接写盘（如定时任务写 output）
@@ -1565,6 +1587,7 @@ function settingsGet(): SettingsDTO {
   }));
   return {
     activeProvider: String(file.activeProvider ?? ''),
+    visualParsing: ConfigSchema.shape.visualParsing.parse(file.visualParsing),
     wikiMcpEnabled: ConfigSchema.shape.wikiMcpEnabled.parse(file.wikiMcpEnabled),
     notifications: ConfigSchema.shape.notifications.parse(file.notifications),
     hydrationProvider: String(file.hydrationProvider ?? ''),
@@ -1667,6 +1690,14 @@ async function saveSettings(payload: SettingsSaveDTO): Promise<{ ok: true }> {
     additionalReadPaths: [...extra],
     readOnly: payload.readOnly,
   };
+  if (payload.visualParsing !== undefined) {
+    const document = next as Record<string, unknown>;
+    if (payload.visualParsing === null) delete document.visualParsing;
+    else {
+      document.visualParsing = ConfigSchema.shape.visualParsing.parse(payload.visualParsing);
+      approvedVisionRoute(previewConfigFile(document));
+    }
+  }
   if (!payload.readOnly) delete (next as Record<string, unknown>).readOnly;
 
   await changeConfig(previous, next);

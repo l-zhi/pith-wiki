@@ -11,7 +11,11 @@ export interface SourceAnchor {
 
 export interface SourcePage { page: number; start: number; end: number }
 
-/** Only call for pdf-parse@2 preserved text; legacy plain text has no page map. */
+export function hasPhysicalPages(name?: string, version?: string): boolean {
+  return name === 'pdf-parse' && version === '2' || name === 'pdf-ocr' && version?.startsWith('1-') === true;
+}
+
+/** Only call for page-preserving converters. Legacy plain text has no page map. */
 export function sourcePdfPages(text: string): SourcePage[] {
   const pages: SourcePage[] = [];
   let start = 0, page = 1;
