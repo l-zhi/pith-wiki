@@ -560,6 +560,7 @@ export interface ScheduleSavePayload {
 }
 
 export interface BootstrapDTO {
+  importExtensions?: string[];
   /** Absent when the renderer is connected to an engine predating this field. */
   chatImageMode?: 'vision' | 'ocr' | 'unsupported';
   /** Engine-only offline recovery rehearsal; no live profile is activated. */
@@ -636,6 +637,7 @@ export type EngineRequest =
   | { kind: 'session.abort'; sessionId: string }
   | { kind: 'approval.answer'; approvalId: string; answer: 'yes' | 'no' | 'always' }
   | { kind: 'wikiMcp.status' }
+  | { kind: 'library.importFiles'; collection: string; files: import('./fileImport.js').ImportSelection[] }
   | { kind: 'library.collections' }
   | { kind: 'library.entries'; collection: string }
   | { kind: 'library.mentionTree' }

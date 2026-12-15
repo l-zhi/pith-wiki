@@ -305,7 +305,7 @@ export const en: Shape<typeof zh> = {
     collectionsFailed: 'Collections are unavailable. Previously loaded data is kept.',
     entriesFailed: 'Documents are unavailable. Previously loaded contents may be out of date.',
     retryCollections: 'Retry collections',
-    noCollections: 'No collections yet — chat with pith or drop files into a watched folder.',
+    noCollections: 'Drop files here or choose files to create your first collection.',
     loading: 'loading',
   },
   error: {

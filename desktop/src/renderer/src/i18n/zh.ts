@@ -302,7 +302,7 @@ export const zh = {
     collectionsFailed: '集合列表暂不可用；已显示的资料仍保留。',
     entriesFailed: '资料列表暂不可用；已显示的内容可能不是最新。',
     retryCollections: '重试加载集合',
-    noCollections: '还没有集合——和 pith 聊天，或往监控目录里放文件。',
+    noCollections: '还没有集合。拖入文件或点击「导入文件」即可新建集合。',
     loading: '加载中',
   },
   error: {

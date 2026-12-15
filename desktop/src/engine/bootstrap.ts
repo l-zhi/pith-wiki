@@ -52,6 +52,7 @@ import { defaultSystemPrompt } from '@core/llm/systemPrompt.js';
 import { applyProviderModelSettings } from './providerModelSettings.js';
 import { probeProvider, ProviderProbeError } from './providerProbe.js';
 import { observeTaskCompletions } from './taskCompletion.js';
+import { importFiles } from './fileImport.js';
 import { collectionFolders } from './collectionFolders.js';
 import { libraryGraph } from './libraryGraph.js';
 import { readEntrySource, searchLibraryCandidates, normalizeLibrarySearch, isRecentLibrarySearch, sourceDirectory } from './libraryRead.js';
@@ -873,6 +874,7 @@ async function handle(req: EngineRequest): Promise<unknown> {
       return {
         ready: s.config.apiKey.length > 0,
         chatImageMode: s.chatImageMode,
+        importExtensions: s.converters.registry.extensions(),
         // 委托型 CLI（claude-code/codex）没有 apiKey（走订阅），不该被当成"未配置"而弹引导页
         needsOnboarding: !s.recovery && s.config.apiKey.length === 0 && s.config.providerKind === 'openai',
         recoveryCopy: s.recovery?.directory,
@@ -940,6 +942,17 @@ async function handle(req: EngineRequest): Promise<unknown> {
       requireSvc().sessions.answerApproval(req.approvalId, req.answer);
       return { ok: true };
     case 'wikiMcp.status': return requireSvc().wikiMcp?.status ?? { state: 'disabled' };
+    case 'library.importFiles': {
+      const s = requireSvc();
+      const results = await importFiles({
+        library: s.library, store: s.store, registry: s.converters.registry,
+        output: s.config.digestCollection, outputDir: s.config.outputDir,
+        signal: AbortSignal.any([s.signal, AbortSignal.timeout(90_000)]),
+        writable: () => !s.config.readOnly && s.workerMode === 'self',
+      }, req.collection, req.files);
+      bridge.emit({ kind: 'queue.update', digest: queueDigest(s) });
+      return results;
+    }
     case 'library.collections': {
       const s = requireSvc();
       s.library.refreshIfStale(); // 捕捉 write_file 等绕过 put 的直接写盘（如定时任务写 output）

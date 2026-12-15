@@ -18,6 +18,7 @@ import { LogoLockup, LogoMark } from '../Logo';
 import { isEmailAccountSignedIn } from '../accountAccess';
 import { rendererPlatform } from '../../../shared/revealLabel';
 import { useStore } from '../store';
+import { ImportButton } from './FileImport';
 import { CreateWiki } from './CreateWiki';
 
 /**
@@ -136,6 +137,7 @@ export function Sidebar() {
         {normalCols.map((c) => (
           <SidebarItem
             key={c.id}
+            importCollection={c.id}
             icon={<Folder size={16} />}
             count={c.count}
             selected={nav === 'library' && collection === c.id}
@@ -148,6 +150,7 @@ export function Sidebar() {
             {c.id}
           </SidebarItem>
         ))}
+        {!collectionsLoading && !collectionsError && normalCols.length === 0 && <ImportButton />}
         {!collectionsLoading && !collectionsError && normalCols.length === 0 && (
           <p style={{ padding: '8px 10px', fontSize: 'var(--text-caption)', color: 'var(--text-tertiary)' }}>
             {t('nav.noCollections')}

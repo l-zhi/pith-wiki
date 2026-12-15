@@ -29,6 +29,7 @@ Get the latest desktop installer from [GitHub Releases](https://github.com/l-zhi
 ## Core Capabilities
 
 - **Plain-Markdown LLM Wiki & Original Source Separation** — Keep original files untouched while optionally hydrating them into structured Markdown Wikis with frontmatter, tags, links, edit history, and one-click export. Failed Wiki jobs never discard collected sources.
+- **File import** — Drop files onto the window or a sidebar collection, or choose files in the collection list. Confirm once to save local copies, parse them, and generate Wiki entries using your configured model.
 - **Multi-Format Ingestion & Local OCR** — Watch local folders (such as an Obsidian vault) and map first-level subfolders into collections. Built-in parsers for `.md`, `.txt`, `.pdf`, `.docx`, `.html`, `.eml`, plus native macOS Vision OCR for PNG/JPEG images.
 - **Fast Search, Tag Filters & Knowledge Graph** — Global search opens with your 10 most recent items, supports collection path + topic-grouped multi-tag filters and on-demand full-text source search. Explore links in an interactive WebGL knowledge graph.
 - **Cited AI Chat with Long Context & Image Input** — Works with DeepSeek, Qwen, OpenAI, or any OpenAI-compatible API. Scope answers explicitly with `@collection` / `@entry`, paste or upload up to 4 images per message (vision models or macOS OCR), with a 512K default context budget, automatic history summarization, and an outbound secret filter on by default.

@@ -2,11 +2,12 @@
  * preload —— renderer 通过 window.pith 调用桌面能力。
  * contextIsolation 开启；renderer 拿不到 Node / Electron 任何其它能力。
  */
-import { clipboard, contextBridge, ipcRenderer, type NativeTheme } from 'electron';
+import { clipboard, contextBridge, ipcRenderer, webUtils, type NativeTheme } from 'electron';
 import type { AppUpdateAction, AppUpdateState } from '../shared/updates.js';
 import type { FileExportInput, OutputExportReference, MarkdownExportInput, MarkdownExportResult } from '../shared/export.js';
 
-import type { EmailAccountAPI } from '../shared/protocol.js';
+import { importLimit } from '../shared/fileImport.js';
+import type { BridgeMessage, EmailAccountAPI } from '../shared/protocol.js';
 
 async function accountRequest<T>(action: string, ...args: string[]): Promise<T> {
   const result = await ipcRenderer.invoke('account.request', action, ...args);
@@ -28,7 +29,16 @@ contextBridge.exposeInMainWorld('pith', {
   recoveryWindow,
   setNativeTheme: (source: NativeTheme['themeSource']) => ipcRenderer.send('appearance.setNativeTheme', source),
   openRecovery: (directory: string) => ipcRenderer.invoke('recovery.open', directory) as Promise<{ ok: boolean }>,
-  post: (msg: unknown) => ipcRenderer.send('bridge', msg),
+  post: (msg: BridgeMessage) => {
+    if (msg.t !== 'req' || msg.req.kind !== 'library.importFiles') return ipcRenderer.send('bridge', msg);
+    if (recoveryWindow || !Array.isArray(msg.req.files) || msg.req.files.length > importLimit) throw new Error('无法导入文件。');
+    // Ignore caller-supplied paths. Synthetic Files have no native backing file.
+    const files = Array.from(msg.req.files, file => ({
+      name: file.name, size: file.size, lastModified: file.lastModified, path: webUtils.getPathForFile(file as File),
+    }));
+    ipcRenderer.send('bridge.importFiles', { t: 'req', id: msg.id, clientId: msg.clientId,
+      req: { kind: 'library.importFiles', collection: msg.req.collection, files } });
+  },
   onMessage: (cb: (msg: unknown) => void) => {
     ipcRenderer.on('bridge', (_event, msg: unknown) => cb(msg));
   },
