@@ -3,7 +3,7 @@
  *
  * 一个 Converter 把"文件路径 + 字节"变成"喂给 hydrator 的 markdown/纯文本"。
  * 例如：
- *   - markdown-passthrough：直接 utf8 解码
+ *   - markdown-passthrough：按 UTF-8 解码（兼容 GBK / UTF-16 文本）
  *   - pdf-parse：调 pdf-parse 抽取文字
  *   - 自定义：宿主可以注册任意实现（OCR、网页清洗、模板展开 ……）
  *
