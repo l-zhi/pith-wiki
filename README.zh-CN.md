@@ -10,7 +10,7 @@
 
 > 灵感来自 Karpathy 提出的 LLM Wiki 范式（[arXiv:2605.15184](https://arxiv.org/abs/2605.15184)）。所有知识均以纯 Markdown 文件保存在本地 `~/.pith-wiki/wiki-data/`，随时可用 Obsidian、VS Code 或任意编辑器打开，永不被平台锁定。
 
-![Pith 资料阅读与知识库](docs/screenshots/desktop-reader.png)
+![Pith — 开源本地优先 LLM Wiki 桌面工作区](docs/screenshots/hero-overview-zh.jpg)
 
 ---
 
@@ -36,13 +36,15 @@
 - **统一任务仪表盘** — 在一个持久化队列中统一查看资料处理与定时任务进度，支持崩溃恢复、暂停/继续/取消、多选批量重试与忽略、6 列排序与组合筛选。
 - **飞书 / 微信读书 / MCP 接入与定时日报** — 接入飞书（官方 `lark-cli` 用户授权按需导入）、微信读书（官方 API Key 读取书架/划线/统计）、自定义 MCP 服务（stdio / Streamable HTTP / SSE，支持 JSON 批量导入与 OAuth）以及支持 IANA 时区与日历视图的定时任务，生成日报归入独立「输出」集合并保留可追溯原文引用。
 
-| 统一任务仪表盘 | 定时任务与运行日历 |
-| :---: | :---: |
-| ![Pith 任务仪表盘](docs/screenshots/desktop-dashboard.png) | ![Pith 定时任务](docs/screenshots/desktop-schedule.png) |
+![为什么 Pith 不用向量数据库](docs/screenshots/rag-vs-pith.jpg)
 
-| 飞书、微信读书与自定义 MCP 接入 |
-| :---: |
-| ![Pith 技能与接入](docs/screenshots/desktop-connections.png) |
+| 资料阅读与纯 Markdown 知识库 | 统一任务仪表盘 |
+| :---: | :---: |
+| ![Pith 资料阅读与知识库](docs/screenshots/desktop-reader.png) | ![Pith 任务仪表盘](docs/screenshots/desktop-dashboard.png) |
+
+| 定时任务与运行日历 | 飞书、微信读书与自定义 MCP 接入 |
+| :---: | :---: |
+| ![Pith 定时任务](docs/screenshots/desktop-schedule.png) | ![Pith 技能与接入](docs/screenshots/desktop-connections.png) |
 
 ---
 
@@ -69,6 +71,8 @@
 ## 让外部 AI 读取 Pith
 
 打开桌面应用，在「设置 → 通用 → 外部 AI 接入」查看运行状态，无需登录。登录后也可以从「技能与接入 → 外部 AI 接入」进入。支持 Streamable HTTP 的本机客户端可直接使用 `http://127.0.0.1:17321/mcp`。安装版自带服务，无需源码、Node.js 或模型密钥。
+
+![一行命令通过本机只读 MCP 接入 Claude Code / Codex / Cursor](docs/screenshots/mcp-workflow.jpg)
 
 选用对应的命令，执行一次后重新连接客户端。
 

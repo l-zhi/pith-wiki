@@ -10,7 +10,7 @@
 
 > Inspired by the Karpathy-style LLM Wiki architecture ([arXiv:2605.15184](https://arxiv.org/abs/2605.15184)). Your knowledge stays as plain Markdown files in `~/.pith-wiki/wiki-data/` — readable in Obsidian, VS Code, or any editor, forever.
 
-![Pith Wiki Reader and Library](docs/screenshots/desktop-reader.png)
+![Pith — Local-First LLM Wiki, No Vector DB](docs/screenshots/hero-overview.jpg)
 
 ---
 
@@ -36,13 +36,15 @@ Get the latest desktop installer from [GitHub Releases](https://github.com/l-zhi
 - **Unified Task Dashboard** — Monitor file ingestion and scheduled runs in one persistent queue with crash recovery, pause/resume/cancel, batch retry/ignore, sorting, and filtering.
 - **Integrations, MCP & Scheduled Digests** — Connect Feishu/Lark (official CLI user OAuth), WeRead (official API Key for shelves, highlights, and stats), custom MCP servers (`stdio` / Streamable HTTP / SSE with JSON import and OAuth), and automated cron digests with an interactive calendar and dedicated Output collection.
 
-| Task Dashboard | Scheduled Tasks & Calendar |
-| :---: | :---: |
-| ![Pith Dashboard](docs/screenshots/desktop-dashboard.png) | ![Pith Schedule](docs/screenshots/desktop-schedule.png) |
+![Why Pith Skips Vector Databases](docs/screenshots/rag-vs-pith.jpg)
 
-| Skills, Feishu, WeRead & MCP Connections |
-| :---: |
-| ![Pith Connections](docs/screenshots/desktop-connections.png) |
+| Wiki Reader & Library | Unified Task Dashboard |
+| :---: | :---: |
+| ![Pith Wiki Reader](docs/screenshots/desktop-reader.png) | ![Pith Dashboard](docs/screenshots/desktop-dashboard.png) |
+
+| Scheduled Tasks & Calendar | Skills, Feishu, WeRead & MCP Connections |
+| :---: | :---: |
+| ![Pith Schedule](docs/screenshots/desktop-schedule.png) | ![Pith Connections](docs/screenshots/desktop-connections.png) |
 
 ---
 
@@ -69,6 +71,8 @@ Open **Settings → Providers & models → Images and scans**. Recognition defau
 ## Connect external AI clients to Pith
 
 Open **Settings → General → External AI** without signing in, or **Skills & connections → External AI** when signed in. The desktop app serves Streamable HTTP at `http://127.0.0.1:17321/mcp` while running. No source checkout, Node.js installation or model key is needed.
+
+![Give Claude Code, Codex & Cursor Your Local Brain via MCP](docs/screenshots/mcp-workflow.jpg)
 
 Run the command for your client once, then reconnect.
 
